@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!--LV_DOC-->
+<title>Lite Viewer</title>
+<!--@css src/viewer.css-->
+</head>
+<body>
+<header id="bar">
+  <div class="file">
+    <span id="name" class="name">Lite Viewer</span>
+    <span id="meta" class="meta"></span>
+  </div>
+  <nav id="modes" class="seg" hidden></nav>
+  <div class="tools">
+    <button id="btn-toc" type="button" hidden title="显示/隐藏目录">目录</button>
+    <button id="btn-wrap" type="button" hidden title="自动换行">换行</button>
+    <button id="btn-copy-path" type="button" hidden title="复制文件完整路径">复制路径</button>
+    <button id="btn-open" type="button" title="打开其他文件">打开…</button>
+    <input id="file-input" type="file" hidden>
+  </div>
+</header>
+<div id="notice" class="notice" hidden></div>
+<div id="layout">
+  <aside id="toc" hidden></aside>
+  <main id="view">
+    <div id="drop" class="drop">
+      <p class="drop-title">把文件拖到这里</p>
+      <p class="drop-sub">支持 Markdown、JSON / JSONL、CSV / TSV、纯文本与代码、图片</p>
+    </div>
+  </main>
+</div>
+<div id="drop-mask" hidden>松开以打开</div>
+<!--@js vendor/marked.umd.js-->
+<!--@js vendor/purify.min.js-->
+<!--@js vendor/highlight.min.js-->
+<!--@js src/viewer.js-->
+</body>
+</html>
