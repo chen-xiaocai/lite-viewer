@@ -13,14 +13,50 @@
     <span id="name" class="name">Lite Viewer</span>
     <span id="meta" class="meta"></span>
   </div>
-  <nav id="modes" class="seg" hidden></nav>
-  <div class="tools">
-    <button id="btn-toc" type="button" hidden title="显示/隐藏目录">目录</button>
-    <button id="btn-wrap" type="button" hidden title="自动换行">换行</button>
-    <button id="btn-copy-path" type="button" hidden title="复制文件完整路径">复制路径</button>
-    <button id="btn-open" type="button" title="打开其他文件">打开…</button>
+  <nav id="modes" class="seg" aria-label="预览模式" hidden></nav>
+  <div class="tools" role="group" aria-label="文件工具">
+    <div id="view-tools" class="tool-group">
+      <button id="btn-toc" class="icon-button" data-icon="toc" type="button" hidden title="显示/隐藏目录" aria-label="目录" aria-pressed="false"></button>
+      <button id="btn-wrap" class="icon-button" data-icon="wrap" type="button" hidden title="自动换行" aria-label="换行" aria-pressed="false"></button>
+      <button id="btn-swap" class="icon-button" data-icon="swap" type="button" hidden title="交换源码和预览的位置" aria-label="左右翻转" aria-pressed="false"></button>
+    </div>
+    <div class="tool-group">
+      <button id="btn-find" class="icon-button" data-icon="search" type="button" hidden title="查找与替换（⌘F / Ctrl+F）" aria-label="查找与替换" aria-expanded="false" aria-controls="search-panel"></button>
+      <button id="btn-edit" data-icon="edit" type="button" hidden title="编辑文件"><span class="button-label">编辑</span></button>
+      <button id="btn-save" class="primary" data-icon="save" type="button" hidden title="保存（⌘S / Ctrl+S）"><span class="button-label">保存</span></button>
+    </div>
+    <details id="tools-more" class="tool-menu">
+      <summary class="icon-button" data-icon="more" title="更多操作" aria-label="更多操作"></summary>
+      <div class="menu-items" role="group" aria-label="更多文件操作">
+        <button id="btn-open" data-icon="open" type="button">打开文件<span class="menu-hint">选择文件</span></button>
+        <button id="btn-save-as" data-icon="save" type="button" hidden>另存为<span class="menu-hint">⌘⇧S</span></button>
+        <button id="btn-copy-path" data-icon="copy" type="button" hidden><span class="button-label">复制路径</span></button>
+        <button id="btn-revert" class="danger" data-icon="revert" type="button" hidden>放弃修改</button>
+      </div>
+    </details>
     <input id="file-input" type="file" hidden>
   </div>
+  <section id="search-panel" class="search-panel" aria-label="查找与替换" hidden>
+    <div class="search-row">
+      <button id="btn-toggle-replace" class="icon-button" data-icon="chevron" type="button" title="展开替换（⌘⌥F / Ctrl+H）" aria-label="展开替换" aria-expanded="false" aria-controls="replace-row"></button>
+      <div class="search-field">
+        <input id="find-input" type="text" aria-label="查找内容" placeholder="在源码中查找" autocomplete="off" spellcheck="false" aria-describedby="search-status">
+        <button id="btn-match-case" class="search-option" type="button" title="区分大小写" aria-label="区分大小写" aria-pressed="false">Aa</button>
+        <button id="btn-regex" class="search-option" type="button" title="使用正则表达式" aria-label="使用正则表达式" aria-pressed="false">.*</button>
+      </div>
+      <span id="search-count" class="search-count" aria-live="polite"></span>
+      <button id="btn-find-prev" class="icon-button" data-icon="up" type="button" title="上一个（Shift+Enter）" aria-label="上一个匹配"></button>
+      <button id="btn-find-next" class="icon-button" data-icon="down" type="button" title="下一个（Enter）" aria-label="下一个匹配"></button>
+      <button id="btn-find-close" class="icon-button" data-icon="close" type="button" title="关闭（Esc）" aria-label="关闭查找"></button>
+    </div>
+    <div id="replace-row" class="search-row replace-row" hidden>
+      <span class="replace-indent"></span>
+      <div class="search-field"><input id="replace-input" type="text" aria-label="替换内容" placeholder="替换为" autocomplete="off" spellcheck="false"></div>
+      <button id="btn-replace" type="button">替换</button>
+      <button id="btn-replace-all" type="button">全部替换</button>
+    </div>
+    <div id="search-status" class="search-status" role="status"></div>
+  </section>
 </header>
 <div id="notice" class="notice" hidden></div>
 <div id="layout">
@@ -33,6 +69,17 @@
   </main>
 </div>
 <div id="drop-mask" hidden>松开以打开</div>
+<div id="unsaved-dialog" class="dialog" hidden role="dialog" aria-modal="true" aria-labelledby="unsaved-title">
+  <div class="dialog-box">
+    <p id="unsaved-title" class="dialog-title">有未保存的修改</p>
+    <p class="dialog-text">保存当前修改后再继续吗？</p>
+    <div class="dialog-actions">
+      <button id="dialog-save" type="button">保存</button>
+      <button id="dialog-discard" type="button">放弃</button>
+      <button id="dialog-cancel" type="button">取消</button>
+    </div>
+  </div>
+</div>
 <!--@js vendor/marked.umd.js-->
 <!--@js vendor/purify.min.js-->
 <!--@js vendor/highlight.min.js-->

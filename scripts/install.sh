@@ -29,7 +29,19 @@ EXTS=(
   bashrc zshrc zshenv zprofile bash_profile profile
 )
 
-python3 "$ROOT/scripts/build.py"
+UV_BIN="${LITEVIEWER_UV:-$(command -v uv || true)}"
+if [ -z "$UV_BIN" ]; then
+  echo "需要 uv 创建 Python 3.12 虚拟环境。" >&2
+  exit 1
+fi
+if [ ! -x "$ROOT/.venv/bin/python" ]; then
+  "$UV_BIN" venv --python 3.12 "$ROOT/.venv"
+fi
+"$ROOT/.venv/bin/python" "$ROOT/scripts/build.py"
+RUNTIME_DIR="$HOME/Library/Application Support/LiteViewer/venv"
+if [ ! -x "$RUNTIME_DIR/bin/python" ]; then
+  "$UV_BIN" venv --python 3.12 "$RUNTIME_DIR"
+fi
 
 mkdir -p "$HOME/Applications"
 rm -rf "$APP"
@@ -38,6 +50,8 @@ osacompile -o "$APP" "$ROOT/app/LiteViewer.applescript"
 RES="$APP/Contents/Resources"
 cp "$ROOT/dist/viewer.html" "$ROOT/dist/head.html" "$ROOT/dist/tail.html" "$RES/"
 cp "$ROOT/app/render.sh" "$RES/render.sh"
+cp "$ROOT/app/save_server.py" "$RES/save_server.py"
+printf '%s\n' "$RUNTIME_DIR/bin/python" > "$RES/python-path"
 chmod +x "$RES/render.sh"
 
 PLIST="$APP/Contents/Info.plist"
@@ -49,7 +63,7 @@ $PB -c "Delete :CFBundleDocumentTypes" "$PLIST" 2>/dev/null || true
 $PB -c "Add :CFBundleDocumentTypes array" "$PLIST"
 $PB -c "Add :CFBundleDocumentTypes:0 dict" "$PLIST"
 $PB -c "Add :CFBundleDocumentTypes:0:CFBundleTypeName string Text Document" "$PLIST"
-$PB -c "Add :CFBundleDocumentTypes:0:CFBundleTypeRole string Viewer" "$PLIST"
+$PB -c "Add :CFBundleDocumentTypes:0:CFBundleTypeRole string Editor" "$PLIST"
 $PB -c "Add :CFBundleDocumentTypes:0:LSHandlerRank string Alternate" "$PLIST"
 $PB -c "Add :CFBundleDocumentTypes:0:CFBundleTypeExtensions array" "$PLIST"
 for i in "${!EXTS[@]}"; do

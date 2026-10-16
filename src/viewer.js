@@ -14,6 +14,30 @@
     return n;
   };
 
+  const ICONS = {
+    toc: '<path d="M8 5h12M8 12h12M8 19h12M3 5h.01M3 12h.01M3 19h.01"/>',
+    wrap: '<path d="M3 5h18M3 10h13a4 4 0 0 1 0 8h-5m3-3-3 3 3 3M3 15h3"/>',
+    swap: '<path d="M4 7h16m-4-4 4 4-4 4M20 17H4m4-4-4 4 4 4"/>',
+    search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
+    edit: '<path d="m16 3 5 5M4 20l5-1L21 7a2 2 0 0 0-5-5L4 14z"/>',
+    save: '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12l4 4v12a2 2 0 0 1-2 2ZM7 3v6h10V3M7 21v-8h10v8"/>',
+    more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+    open: '<path d="M3 9V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v1M3 9h18l-3 11H6z"/>',
+    copy: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
+    revert: '<path d="M3 10h11a6 6 0 0 1 0 12M8 5l-5 5 5 5"/>',
+    chevron: '<path d="m9 5 7 7-7 7"/>',
+    up: '<path d="m6 14 6-6 6 6"/>',
+    down: '<path d="m6 10 6 6 6-6"/>',
+    close: '<path d="m6 6 12 12M6 18 18 6"/>',
+  };
+  document.querySelectorAll('[data-icon]').forEach((button) => {
+    button.insertAdjacentHTML('afterbegin', '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">' + ICONS[button.dataset.icon] + '</svg>');
+  });
+  const buttonLabel = (id, text) => { $(id).querySelector('.button-label').textContent = text; };
+  new ResizeObserver(() => {
+    document.documentElement.style.setProperty('--bar-height', $('bar').getBoundingClientRect().height + 'px');
+  }).observe($('bar'));
+
   // ---------- 文件类型 ----------
 
   const KIND_BY_EXT = {};
@@ -83,11 +107,18 @@
 
   function decodeText(bytes, truncated) {
     const b = bytes;
+    const decodeBom = (codec, offset, encoding) => {
+      try {
+        return { text: new TextDecoder(codec, { fatal: true }).decode(b.subarray(offset), { stream: truncated }), encoding };
+      } catch (_) {
+        return { text: new TextDecoder(codec).decode(b.subarray(offset)), encoding: encoding + '（含无效字节）' };
+      }
+    };
     if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) {
-      return { text: new TextDecoder('utf-8').decode(b.subarray(3), { stream: truncated }), encoding: 'UTF-8 (BOM)' };
+      return decodeBom('utf-8', 3, 'UTF-8 (BOM)');
     }
-    if (b[0] === 0xff && b[1] === 0xfe) return { text: new TextDecoder('utf-16le').decode(b.subarray(2)), encoding: 'UTF-16 LE' };
-    if (b[0] === 0xfe && b[1] === 0xff) return { text: new TextDecoder('utf-16be').decode(b.subarray(2)), encoding: 'UTF-16 BE' };
+    if (b[0] === 0xff && b[1] === 0xfe) return decodeBom('utf-16le', 2, 'UTF-16 LE');
+    if (b[0] === 0xfe && b[1] === 0xff) return decodeBom('utf-16be', 2, 'UTF-16 BE');
     try {
       return { text: new TextDecoder('utf-8', { fatal: true }).decode(b, { stream: truncated }), encoding: 'UTF-8' };
     } catch (_) { /* 不是合法 UTF-8，继续尝试中文编码 */ }
@@ -105,11 +136,64 @@
   }
 
   const fileUrl = (p) => 'file://' + p.split('/').map(encodeURIComponent).join('/');
+  const normalizeText = (text) => text.replace(/\r\n|\r/g, '\n');
+
+  function newlineInfo(text) {
+    const counts = { LF: 0, CRLF: 0, CR: 0 };
+    for (const match of text.matchAll(/\r\n|\r|\n/g)) {
+      counts[match[0] === '\r\n' ? 'CRLF' : match[0] === '\r' ? 'CR' : 'LF']++;
+    }
+    const kinds = Object.keys(counts).filter((k) => counts[k]);
+    return { newline: kinds.sort((a, b) => counts[b] - counts[a])[0] || 'LF', mixedNewlines: kinds.length > 1 };
+  }
+
+  function utf8Base64(text) {
+    return bytesBase64(new TextEncoder().encode(text));
+  }
+
+  function bytesBase64(bytes) {
+    const chunks = [];
+    for (let i = 0; i < bytes.length; i += 8192) chunks.push(String.fromCharCode(...bytes.subarray(i, i + 8192)));
+    return btoa(chunks.join(''));
+  }
+
+  // 只展开 JSON 字符串内可安全直写的 Unicode；保留结构、数字和必要转义。
+  function readableJson(text) {
+    const parts = [];
+    let inString = false, start = 0;
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] === '"') { inString = !inString; continue; }
+      if (!inString || text[i] !== '\\') continue;
+      const escape = /^\\u([0-9a-fA-F]{4})/.exec(text.slice(i, i + 6));
+      if (!escape) { i++; continue; }
+      const code = parseInt(escape[1], 16);
+      let decoded, length = 6;
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const low = /^\\u([dD][c-fC-F][0-9a-fA-F]{2})/.exec(text.slice(i + 6, i + 12));
+        if (low) {
+          decoded = String.fromCharCode(code, parseInt(low[1], 16));
+          length = 12;
+        }
+      } else if (code >= 32 && !(code >= 127 && code <= 159) && code !== 34 && code !== 92 && !(code >= 0xdc00 && code <= 0xdfff)) {
+        decoded = String.fromCharCode(code);
+      }
+      if (decoded !== undefined) {
+        parts.push(text.slice(start, i), decoded);
+        start = i + length;
+      }
+      i += length - 1;
+    }
+    if (!parts.length) return text;
+    parts.push(text.slice(start));
+    return parts.join('');
+  }
+
+  const editorText = (d, text = d.text) => ['json', 'jsonl'].includes(d.kind) ? readableJson(text) : text;
 
   // ---------- 文档 ----------
 
-  function makeDoc({ name, path, size, mtime, bytes, truncated, limit }) {
-    const doc = { name, path, size, mtime, truncated, limit, kind: kindOf(name), lang: langOf(name) };
+  function makeDoc({ name, path, size, mtime, bytes, truncated, limit, expected = null }) {
+    const doc = { name, path, size, mtime, truncated, limit, expected, kind: kindOf(name), lang: langOf(name) };
     if (path) {
       doc.fileUrl = fileUrl(path);
       doc.dirUrl = fileUrl(path.slice(0, path.lastIndexOf('/') + 1));
@@ -122,6 +206,10 @@
         doc.kind = 'binary';
       } else {
         Object.assign(doc, decodeText(bytes, truncated));
+        Object.assign(doc, newlineInfo(doc.text));
+        doc.text = normalizeText(doc.text);
+        doc.savedText = doc.text;
+        doc.savedBytes = bytes;
       }
     }
     return doc;
@@ -137,13 +225,20 @@
       path,
       size: Number(node.dataset.size),
       mtime: Number(node.dataset.mtime) * 1000,
-      bytes: body.trim() ? b64bytes(body) : null,
+      bytes: b64bytes(body),
       truncated: node.dataset.truncated === '1',
       limit: Number(node.dataset.limit),
+      expected: node.dataset.mtimeNs ? {
+        size: node.dataset.size, mtime_ns: node.dataset.mtimeNs,
+        dev: node.dataset.dev, ino: node.dataset.ino,
+        ...(node.dataset.sha256 ? { sha256: node.dataset.sha256 } : {}),
+      } : null,
     });
   }
 
   async function openFile(file) {
+    if (state.saving || !$('unsaved-dialog').hidden || !(await confirmUnsaved())) return;
+    if (search.open) closeSearch(false);
     const slice = file.size > DROP_LIMIT ? file.slice(0, DROP_LIMIT) : file;
     const bytes = new Uint8Array(await slice.arrayBuffer());
     state.doc = makeDoc({
@@ -156,6 +251,8 @@
       limit: DROP_LIMIT,
     });
     state.mode = null;
+    state.editing = false;
+    state.message = '';
     render();
     window.scrollTo(0, 0);
   }
@@ -167,7 +264,15 @@
     set(k, v) { try { localStorage.setItem('lv.' + k, JSON.stringify(v)); } catch (_) { /* 无痕窗口等场景下不可用 */ } },
   };
 
-  const state = { doc: null, mode: null, wrap: store.get('wrap', false), toc: store.get('toc', true) };
+  const state = { doc: null, mode: null, editing: false, saving: false, message: '', wrap: store.get('wrap', false), toc: store.get('toc', true), previewFirst: store.get('previewFirst', false) };
+  const embedded = $('lv-doc');
+  const bridgeMetadata = $('lv-bridge');
+  const bridge = {
+    url: bridgeMetadata?.dataset.url || embedded?.dataset.bridgeUrl || '',
+    token: bridgeMetadata?.dataset.token || embedded?.dataset.bridgeToken || '',
+  };
+  const dirty = () => state.doc && state.doc.text !== state.doc.savedText;
+  const editable = (d) => d && d.text !== undefined && !d.truncated && !d.encoding.includes('无效字节');
 
   const MODES = {
     markdown: [['preview', '预览'], ['source', '源码']],
@@ -220,14 +325,296 @@
     n.textContent = msgs.join('　');
   }
 
+  function documentNotices() {
+    const d = state.doc;
+    const msgs = [];
+    if (d.truncated) msgs.push(`文件较大（${fmtSize(d.size)}），只载入了前 ${fmtSize(d.limit)}，内容不完整，无法编辑。`);
+    if (d.encoding?.includes('无效字节')) msgs.push('文本中含有无法解码的字节，无法安全编辑。');
+    if (d.mixedNewlines) msgs.push(`文件混用了多种换行；修改后保存将统一为 ${d.newline}。`);
+    if (editable(d) && !d.path && !d.handle) msgs.push('当前文件没有原路径，请先另存为；另存成功后可直接保存。');
+    if (state.message) msgs.push(state.message);
+    return msgs;
+  }
+
+  function updateTools() {
+    const d = state.doc;
+    const canEdit = editable(d);
+    const changed = dirty();
+    document.title = (changed ? '● ' : '') + d.name;
+    $('name').textContent = d.name + (changed ? ' · 未保存' : '');
+    $('name').title = d.path || d.name;
+    $('btn-copy-path').hidden = !d.path;
+    $('btn-edit').hidden = !canEdit;
+    buttonLabel('btn-edit', state.editing ? '查看' : '编辑');
+    $('btn-edit').setAttribute('aria-label', state.editing ? '查看' : '编辑');
+    $('btn-edit').classList.toggle('on', state.editing);
+    $('btn-edit').setAttribute('aria-pressed', String(state.editing));
+    $('btn-edit').title = state.editing ? '返回查看模式' : '编辑文件';
+    $('btn-save').hidden = !canEdit;
+    $('btn-save').disabled = state.saving || (!d.handle && !(d.path && bridge.url));
+    $('btn-save').classList.toggle('dirty', changed);
+    buttonLabel('btn-save', state.saving ? '保存中' : '保存');
+    $('btn-save').setAttribute('aria-label', state.saving ? '保存中' : '保存');
+    $('btn-save-as').hidden = !canEdit;
+    $('btn-save-as').disabled = state.saving;
+    $('btn-revert').hidden = !canEdit || !changed;
+    $('btn-revert').disabled = state.saving;
+    $('btn-edit').disabled = state.saving;
+    $('btn-swap').hidden = !canEdit || !state.editing;
+    $('btn-swap').setAttribute('aria-pressed', String(state.previewFirst));
+    $('btn-open').disabled = state.saving;
+    $('btn-find').hidden = d.text === undefined;
+    $('btn-find').disabled = state.saving;
+    $('btn-wrap').setAttribute('aria-pressed', String(state.wrap));
+    $('btn-toc').setAttribute('aria-pressed', String(state.toc));
+    const textarea = document.querySelector('.editor-textarea');
+    if (textarea) textarea.readOnly = state.saving;
+    updateSearchTools();
+    setMeta();
+  }
+
+  // 保存桥接使用 base64 UTF-8 传输，实际磁盘编码由服务转换。
+  async function bridgeRequest(endpoint, data) {
+    let response;
+    try {
+      response = await fetch(bridge.url + endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-LiteViewer-Token': bridge.token },
+        body: JSON.stringify(data),
+      });
+    } catch (cause) {
+      throw new Error('本机保存服务无法连接，请重新从 Lite Viewer 打开文件。', { cause });
+    }
+    const result = await response.json();
+    if (!response.ok || !result.ok) {
+      const error = new Error(result.error || '保存失败');
+      error.code = result.code;
+      throw error;
+    }
+    return result;
+  }
+
+  function askChoice(title, text, choices) {
+    const dialog = $('unsaved-dialog');
+    $('unsaved-title').textContent = title;
+    dialog.querySelector('.dialog-text').textContent = text;
+    const ids = ['dialog-save', 'dialog-discard', 'dialog-cancel'];
+    dialog.hidden = false;
+    return new Promise((resolve) => {
+      ids.forEach((id, i) => {
+        const button = $(id);
+        button.textContent = choices[i];
+        button.onclick = () => {
+          dialog.hidden = true;
+          ids.forEach((key) => { $(key).onclick = null; });
+          resolve(i);
+        };
+      });
+      $('dialog-cancel').focus();
+    });
+  }
+
+  async function confirmUnsaved() {
+    if (!dirty()) return true;
+    const choice = await askChoice('有未保存的修改', '保存当前修改后再继续吗？', ['保存', '放弃', '取消']);
+    if (choice === 0) return saveDocument(!state.doc.path && !state.doc.handle);
+    return choice === 1;
+  }
+
+  async function reloadDocument() {
+    const d = state.doc;
+    let bytes, mtime, expected;
+    if (bridge.url && d.path) {
+      const result = await bridgeRequest('/read', { path: d.path });
+      bytes = b64bytes(result.content);
+      expected = result.state;
+      mtime = Number(expected.mtime_ns) / 1e6;
+    } else if (d.handle) {
+      const file = await d.handle.getFile();
+      bytes = new Uint8Array(await file.arrayBuffer());
+      mtime = file.lastModified;
+    } else throw new Error('无法重新读取此文件');
+    const fresh = makeDoc({ name: d.name, path: d.path, size: bytes.length, mtime, bytes, expected, limit: DROP_LIMIT });
+    fresh.handle = d.handle;
+    state.doc = fresh;
+    if (!editable(fresh)) state.editing = false;
+    state.message = '已重新加载磁盘上的文件。';
+    render();
+  }
+
+  function browserBytes(d) {
+    if (d.text === d.savedText && d.savedBytes) return d.savedBytes;
+    const text = d.text.replace(/\n/g, { LF: '\n', CRLF: '\r\n', CR: '\r' }[d.newline]);
+    if (d.encoding === 'GB18030') throw new Error('保留 GB18030 编码需要本机保存服务，请从已安装的 Lite Viewer 打开。');
+    if (d.encoding.startsWith('UTF-16')) {
+      const bytes = new Uint8Array(2 + text.length * 2);
+      const le = d.encoding === 'UTF-16 LE';
+      bytes.set(le ? [255, 254] : [254, 255]);
+      const view = new DataView(bytes.buffer);
+      for (let i = 0; i < text.length; i++) view.setUint16(2 + i * 2, text.charCodeAt(i), le);
+      return bytes;
+    }
+    const bytes = new TextEncoder().encode(text);
+    if (d.encoding === 'UTF-8 (BOM)') {
+      const output = new Uint8Array(3 + bytes.length);
+      output.set([239, 187, 191]); output.set(bytes, 3);
+      return output;
+    }
+    return bytes;
+  }
+
+  async function saveDocument(saveAs = false, force = false) {
+    const d = state.doc;
+    if (!editable(d) || state.saving) return false;
+    if (!saveAs && !d.path && !d.handle) saveAs = true;
+    const text = d.text;
+    state.saving = true;
+    updateTools();
+    try {
+      if (bridge.url) {
+        const result = await bridgeRequest(saveAs ? '/save-as' : '/save', {
+          path: d.path, name: d.name, content: text === d.savedText && d.savedBytes ? '' : utf8Base64(text), encoding: d.encoding,
+          newline: d.newline, expected: d.expected, force,
+          original: text === d.savedText && d.savedBytes ? bytesBase64(d.savedBytes) : undefined,
+        });
+        d.path = result.path;
+        d.name = basename(d.path);
+        d.fileUrl = fileUrl(d.path);
+        d.dirUrl = fileUrl(d.path.slice(0, d.path.lastIndexOf('/') + 1));
+        d.expected = result.state;
+        d.size = Number(result.state.size);
+        d.mtime = Number(result.state.mtime_ns) / 1e6;
+        d.savedBytes = b64bytes(result.content);
+      } else {
+        const bytes = browserBytes(d);
+        if (saveAs && window.showSaveFilePicker) {
+          const handle = await window.showSaveFilePicker({ suggestedName: d.name });
+          const stream = await handle.createWritable();
+          await stream.write(bytes); await stream.close();
+          d.handle = handle;
+          d.name = handle.name;
+        } else if (!saveAs && d.handle) {
+          const current = await d.handle.getFile();
+          if (!force && (current.lastModified !== d.mtime || current.size !== d.size)) {
+            const error = new Error('文件已在其他程序中修改'); error.code = 'conflict'; throw error;
+          }
+          const stream = await d.handle.createWritable();
+          await stream.write(bytes); await stream.close();
+        } else {
+          const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+          const a = el('a'); a.href = url; a.download = d.name; a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+          state.message = '已下载副本；浏览器未提供文件句柄，后续保存仍需另存为。';
+          return false;
+        }
+        const file = await d.handle.getFile();
+        d.size = file.size; d.mtime = file.lastModified; d.savedBytes = bytes;
+      }
+      if (text !== d.savedText) d.mixedNewlines = false;
+      d.savedText = text;
+      const previousKind = d.kind;
+      d.kind = kindOf(d.name);
+      if (d.kind === 'image') d.kind = 'text';
+      d.lang = langOf(d.name);
+      state.message = '已保存：' + (d.path || d.name);
+      updateTools();
+      if (!state.editing || d.kind !== previousKind) render();
+      return true;
+    } catch (error) {
+      if (error.code === 'conflict') {
+        state.saving = false;
+        updateTools();
+        const choice = await askChoice('文件已在其他程序中修改', '重新加载会放弃当前修改；覆盖会替换磁盘内容。', ['重新加载', '覆盖', '取消']);
+        if (choice === 0) {
+          try { await reloadDocument(); }
+          catch (reloadError) { state.message = '重新加载失败：' + reloadError.message; }
+        }
+        if (choice === 1) return await saveDocument(false, true);
+      } else if (error.code !== 'cancelled' && error.name !== 'AbortError') {
+        console.error(error);
+        state.message = '保存失败：' + error.message;
+      }
+      return false;
+    } finally {
+      state.saving = false;
+      updateTools();
+      if (state.editing) refreshEditorPreview();
+      else notice(documentNotices());
+    }
+  }
+
+  function refreshEditorPreview(d = state.doc, preview = document.querySelector('.editor-preview-content')) {
+    if (!preview || state.doc !== d) return;
+    const msgs = documentNotices();
+    const mode = state.mode === 'source' ? MODES[d.kind]?.[0][0] : state.mode;
+    try { preview.replaceChildren(RENDER[d.kind](d, msgs, mode)); }
+    catch (error) {
+      console.error(error);
+      preview.replaceChildren(el('div', 'empty', '预览失败：' + error.message));
+    }
+    notice(msgs);
+  }
+
+  function editorView(d) {
+    const box = el('div', 'editor-wrap split' + (state.previewFirst ? ' preview-first' : ''));
+    const pane = el('div', 'editor-pane');
+    pane.append(el('div', 'editor-label', '源码 · ' + d.encoding + ' · ' + d.newline));
+    const textarea = el('textarea', 'editor-textarea');
+    textarea.setAttribute('aria-label', '编辑 ' + d.name);
+    textarea.spellcheck = false;
+    textarea.wrap = state.wrap ? 'soft' : 'off';
+    let savedSource = d.savedText;
+    let savedDisplay = editorText(d, savedSource);
+    textarea.value = d.text === savedSource ? savedDisplay : editorText(d);
+    const editorContent = el('div', 'editor-content');
+    const highlights = el('pre', 'editor-highlights');
+    highlights.setAttribute('aria-hidden', 'true');
+    editorContent.append(highlights, textarea);
+    pane.append(editorContent); box.append(pane);
+    textarea.addEventListener('scroll', syncEditorHighlights);
+    new ResizeObserver(syncEditorHighlights).observe(textarea);
+    let timer;
+    const previewPane = el('div', 'editor-preview');
+    previewPane.append(el('div', 'editor-label', d.kind === 'text' ? '预览 · 代码 / 文本' : '预览'));
+    const preview = el('div', 'editor-preview-content');
+    previewPane.append(preview);
+    box.append(previewPane);
+    const refreshPreview = (initial = false) => {
+      if (state.doc !== d || (!initial && (!state.editing || !box.isConnected))) return;
+      refreshEditorPreview(d, preview);
+    };
+    textarea.addEventListener('input', () => {
+      const text = normalizeText(textarea.value);
+      // 进入编辑、撤销到初始显示、无修改保存均保留原始字节。
+      if (savedSource !== d.savedText) {
+        savedSource = d.savedText;
+        savedDisplay = editorText(d, savedSource);
+      }
+      d.text = text === savedDisplay ? savedSource : text;
+      state.message = '';
+      updateTools();
+      if (search.open && !search.applying) scheduleSearch(textarea.selectionStart, false);
+      clearTimeout(timer);
+      timer = setTimeout(() => refreshPreview(), 250);
+    });
+    textarea.addEventListener('keydown', (event) => {
+      if (event.key === 'Tab') {
+        event.preventDefault();
+        document.execCommand('insertText', false, '\t');
+      }
+    });
+    $('btn-wrap').hidden = false;
+    $('btn-wrap').classList.toggle('on', state.wrap);
+    refreshPreview(true);
+    return box;
+  }
+
   // ---------- 渲染入口 ----------
 
   function render() {
     const d = state.doc;
-    document.title = d.name;
-    $('name').textContent = d.name;
-    $('name').title = d.path || d.name;
-    $('btn-copy-path').hidden = !d.path;
+    document.body.classList.toggle('editing', state.editing);
+    updateTools();
 
     const modes = MODES[d.kind] || [];
     if (!state.mode || !modes.some(([m]) => m === state.mode)) {
@@ -236,15 +623,28 @@
     }
     const nav = $('modes');
     nav.replaceChildren(...modes.map(([m, label]) => {
-      const b = el('button', m === state.mode ? 'on' : '', label);
+      const previewMode = search.open && !state.editing ? 'source' : (state.editing && state.mode === 'source' ? modes[0]?.[0] : state.mode);
+      const b = el('button', m === previewMode ? 'on' : '', label);
       b.type = 'button';
-      b.onclick = () => { state.mode = m; store.set('mode.' + d.kind, m); render(); };
+      b.onclick = () => {
+        if (state.saving) return;
+        if (search.open && !state.editing) closeSearch(false);
+        state.mode = m;
+        store.set('mode.' + d.kind, m);
+        if (state.editing && m !== 'source') {
+          nav.querySelectorAll('button').forEach((button) => button.classList.toggle('on', button === b));
+          refreshEditorPreview();
+        } else {
+          if (search.replacing) $('btn-toggle-replace').click();
+          state.editing = false;
+          render();
+        }
+      };
       return b;
     }));
     nav.hidden = modes.length < 2;
 
-    const msgs = [];
-    if (d.truncated) msgs.push(`文件较大（${fmtSize(d.size)}），只载入了前 ${fmtSize(d.limit)}，下面的内容不完整。`);
+    const msgs = documentNotices();
 
     const view = $('view');
     const toc = $('toc');
@@ -256,23 +656,27 @@
 
     let content;
     try {
-      content = RENDER[d.kind](d, msgs);
+      content = state.editing ? editorView(d) : (search.open && d.text !== undefined ? sourceView(d.text, d.lang) : RENDER[d.kind](d, msgs));
     } catch (err) {
       console.error(err);
       msgs.push('渲染失败，已改为显示源码：' + (err && err.stack ? err.stack : String(err)));
       content = d.text !== undefined ? sourceView(d.text, null) : el('div', 'empty', String(err));
     }
     view.replaceChildren(content);
-    notice(msgs);
+    if (!state.editing) notice(msgs);
+    if (search.open) {
+      if (d.text === undefined) closeSearch(false);
+      else if (!search.applying) runSearch();
+    }
   }
 
   const RENDER = {
-    markdown(d, msgs) {
-      if (state.mode === 'source') return sourceView(d.text, 'markdown');
+    markdown(d, msgs, mode = state.mode) {
+      if (mode === 'source') return sourceView(d.text, 'markdown');
       return markdownView(d, msgs);
     },
-    json(d, msgs) {
-      if (state.mode === 'source') return sourceView(d.text, 'json');
+    json(d, msgs, mode = state.mode) {
+      if (mode === 'source') return sourceView(d.text, 'json');
       let value;
       try {
         value = parseJson(d.text);
@@ -280,18 +684,23 @@
         msgs.push('JSON 解析失败：' + err.message);
         return sourceView(d.text, 'json');
       }
-      if (state.mode === 'pretty') return sourceView(JSON.stringify(value, null, 2), 'json');
+      if (mode === 'pretty') return sourceView(JSON.stringify(value, null, 2), 'json');
       const root = el('div', 'json');
       root.append(jsonNode(undefined, value, 0));
       return root;
     },
-    jsonl(d, msgs) {
-      if (state.mode === 'source') return sourceView(d.text, 'json');
+    jsonl(d, msgs, mode = state.mode) {
+      if (mode === 'source') return sourceView(d.text, 'json');
       return jsonlView(d, msgs);
     },
-    csv(d) { return state.mode === 'source' ? sourceView(d.text, null) : tableView(d.text, null); },
-    tsv(d) { return state.mode === 'source' ? sourceView(d.text, null) : tableView(d.text, '\t'); },
-    svg(d) { return state.mode === 'source' ? sourceView(d.text, 'xml') : imageView(d); },
+    csv(d, msgs, mode = state.mode) { return mode === 'source' ? sourceView(d.text, null) : tableView(d.text, null); },
+    tsv(d, msgs, mode = state.mode) { return mode === 'source' ? sourceView(d.text, null) : tableView(d.text, '\t'); },
+    svg(d, msgs, mode = state.mode) {
+      if (mode === 'source') return sourceView(d.text, 'xml');
+      if (d.previewUrl) URL.revokeObjectURL(d.previewUrl);
+      d.previewUrl = URL.createObjectURL(new Blob([d.text], { type: 'image/svg+xml' }));
+      return imageView({ ...d, imageUrl: d.previewUrl });
+    },
     image(d) { return imageView(d); },
     text(d) { return sourceView(d.text, d.lang); },
     binary(d) { return el('div', 'empty', `这是二进制文件（${fmtSize(d.size)}），无法按文本预览。`); },
@@ -402,6 +811,10 @@
   }
 
   function buildToc(root) {
+    const toc = $('toc');
+    toc.replaceChildren();
+    toc.hidden = true;
+    $('btn-toc').hidden = true;
     const used = new Map();
     const heads = [...root.querySelectorAll('h1, h2, h3, h4, h5, h6')];
     for (const h of heads) {
@@ -414,7 +827,6 @@
     const items = heads.filter((h) => h.tagName <= 'H4');
     if (items.length < 3) return;
     const top = Math.min(...items.map((h) => Number(h.tagName[1])));
-    const toc = $('toc');
     toc.replaceChildren(...items.map((h) => {
       const a = el('a', 'l' + (Number(h.tagName[1]) - top + 1), h.textContent);
       a.href = '#' + encodeURIComponent(h.id);
@@ -669,14 +1081,364 @@
     return box;
   }
 
+  // ---------- 查找与替换 ----------
+
+  const search = {
+    open: false, replacing: false, regex: false, matchCase: false,
+    matches: [], index: -1, text: '', pending: false, applying: false,
+    worker: null, timer: null, timeout: null, feedback: '',
+  };
+
+  // 在 Worker 中执行用户正则；超时可终止，避免复杂表达式阻塞页面。
+  function searchWorker() {
+    self.onmessage = ({ data }) => {
+      try {
+        const { text, pattern, flags, action, replacement, start } = data;
+        if (action === 'replace') {
+          const regex = new RegExp(pattern, flags.replace('g', '') + 'y');
+          regex.lastIndex = start;
+          self.postMessage({ text: text.replace(regex, replacement) });
+        } else if (action === 'replaceAll') {
+          self.postMessage({ text: text.replace(new RegExp(pattern, flags), replacement) });
+        } else {
+          const matches = [];
+          for (const match of text.matchAll(new RegExp(pattern, flags))) {
+            matches.push([match.index, match.index + match[0].length]);
+          }
+          self.postMessage({ matches });
+        }
+      } catch (error) { self.postMessage({ error: error.message }); }
+    };
+  }
+  const searchWorkerUrl = URL.createObjectURL(new Blob(['(' + searchWorker.toString() + ')()'], { type: 'text/javascript' }));
+
+  function stopSearch() {
+    clearTimeout(search.timer);
+    clearTimeout(search.timeout);
+    search.worker?.terminate();
+    search.worker = null;
+    search.pending = false;
+  }
+
+  function searchStatus(text = '', error = false) {
+    $('search-status').textContent = text;
+    $('search-status').classList.toggle('error', error);
+    $('find-input').setAttribute('aria-invalid', String(error));
+  }
+
+  function updateSearchTools() {
+    const available = search.matches.length > 0 && !search.pending;
+    $('btn-find-prev').disabled = !available;
+    $('btn-find-next').disabled = !available;
+    $('btn-replace').disabled = !available || !editable(state.doc) || state.saving;
+    $('btn-replace-all').disabled = $('btn-replace').disabled;
+    $('replace-input').disabled = !editable(state.doc) || state.saving;
+    $('search-count').textContent = search.pending ? '查找中' : (search.matches.length ? `${search.index + 1} / ${search.matches.length}` : ($('find-input').value ? '无匹配' : ''));
+    $('btn-find').setAttribute('aria-expanded', String(search.open));
+    $('btn-find').classList.toggle('on', search.open);
+  }
+
+  function searchRequest(action, onResult) {
+    stopSearch();
+    search.pending = true;
+    updateSearchTools();
+    const worker = new Worker(searchWorkerUrl);
+    search.worker = worker;
+    const finish = () => {
+      clearTimeout(search.timeout);
+      worker.terminate();
+      search.worker = null;
+      search.pending = false;
+    };
+    const fail = (message) => {
+      if (search.worker !== worker) return;
+      finish();
+      searchStatus(message, true);
+      updateSearchTools();
+    };
+    worker.onmessage = ({ data }) => {
+      if (search.worker !== worker) return;
+      finish();
+      if (data.error) searchStatus('正则表达式错误：' + data.error, true);
+      else onResult(data);
+      updateSearchTools();
+    };
+    worker.onerror = (event) => { event.preventDefault(); fail('查找失败：' + event.message); };
+    search.timeout = setTimeout(() => fail('查找耗时过长，请简化正则表达式或缩小匹配范围。'), 2000);
+    const query = $('find-input').value;
+    worker.postMessage({
+      text: search.text,
+      pattern: search.regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+      flags: 'gmu' + (search.matchCase ? '' : 'i'), action,
+      replacement: search.regex ? $('replace-input').value : $('replace-input').value.replace(/\$/g, '$$$$'),
+      start: search.matches[search.index]?.[0],
+    });
+  }
+
+  function clearSearchHighlights() {
+    document.querySelector('.editor-highlights')?.replaceChildren();
+    if (window.CSS?.highlights) {
+      CSS.highlights.delete('lv-search');
+      CSS.highlights.delete('lv-search-current');
+    }
+  }
+
+  function syncEditorHighlights() {
+    const textarea = document.querySelector('.editor-textarea');
+    const overlay = document.querySelector('.editor-highlights');
+    if (!textarea || !overlay) return;
+    overlay.style.width = textarea.clientWidth + 'px';
+    overlay.classList.toggle('wrap', textarea.wrap === 'soft');
+    overlay.scrollTop = textarea.scrollTop;
+    overlay.scrollLeft = textarea.scrollLeft;
+  }
+
+  function highlightEditorSearch() {
+    const overlay = document.querySelector('.editor-highlights');
+    if (!overlay) return;
+    const fragment = document.createDocumentFragment();
+    const first = Math.max(0, search.index - 1000);
+    let offset = 0;
+    search.matches.slice(first, first + 2000).forEach(([start, end], i) => {
+      fragment.append(document.createTextNode(search.text.slice(offset, start)));
+      const mark = el('mark', (first + i === search.index ? 'current' : '') + (start === end ? ' zero' : ''), search.text.slice(start, end));
+      fragment.append(mark);
+      offset = end;
+    });
+    fragment.append(document.createTextNode(search.text.slice(offset) + '\n'));
+    overlay.replaceChildren(fragment);
+    syncEditorHighlights();
+  }
+
+  function highlightSearch() {
+    clearSearchHighlights();
+    if (state.editing || !search.matches.length) return;
+    const code = document.querySelector('#view pre.src code');
+    if (!code) return;
+    const nodes = [];
+    const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+    let node, offset = 0;
+    while ((node = walker.nextNode())) {
+      nodes.push({ node, start: offset, end: offset + node.length });
+      offset += node.length;
+    }
+    if (!nodes.length) return;
+    const rangeAt = ([start, end]) => {
+      // 二分查找，避免每个匹配都遍历所有高亮节点。
+      const locate = (position) => {
+        let lo = 0, hi = nodes.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (nodes[mid].end < position) lo = mid + 1;
+          else hi = mid;
+        }
+        return nodes[lo];
+      };
+      const a = locate(start), b = locate(end);
+      const range = document.createRange();
+      range.setStart(a.node, start - a.start);
+      range.setEnd(b.node, end - b.start);
+      return range;
+    };
+    const current = rangeAt(search.matches[search.index]);
+    if (window.CSS?.highlights && window.Highlight) {
+      // 只绘制当前位置附近的匹配；完整计数、导航与全部替换不受影响。
+      const first = Math.max(0, search.index - 1000);
+      CSS.highlights.set('lv-search', new Highlight(...search.matches.slice(first, first + 2000).map(rangeAt)));
+      CSS.highlights.set('lv-search-current', new Highlight(current));
+    } else {
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(current);
+    }
+    const rect = current.getBoundingClientRect();
+    const top = $('bar').getBoundingClientRect().bottom + 24;
+    if (rect.top < top || rect.bottom > innerHeight - 24) window.scrollBy(0, rect.top - top - (innerHeight - top) / 3);
+    const pre = code.parentElement;
+    if (rect.left < pre.getBoundingClientRect().left || rect.right > innerWidth) pre.scrollLeft += rect.left - pre.getBoundingClientRect().left - 32;
+  }
+
+  function revealSearchMatch(focus = false) {
+    const match = search.matches[search.index];
+    if (!match) return;
+    const textarea = document.querySelector('.editor-textarea');
+    if (textarea) {
+      const active = document.activeElement;
+      textarea.focus({ preventScroll: true });
+      textarea.setSelectionRange(...match);
+      // Chrome 的原生查找会滚动到选区；用相同字体的镜像测量软换行位置。
+      const mirror = el('div');
+      const style = getComputedStyle(textarea);
+      Object.assign(mirror.style, {
+        position: 'fixed', visibility: 'hidden', pointerEvents: 'none', top: '0', left: '0',
+        width: textarea.clientWidth + 'px', font: style.font, lineHeight: style.lineHeight,
+        padding: style.padding, tabSize: style.tabSize, boxSizing: 'border-box',
+        whiteSpace: textarea.wrap === 'soft' ? 'pre-wrap' : 'pre', overflowWrap: style.overflowWrap,
+      });
+      mirror.textContent = textarea.value.slice(0, match[0]);
+      const marker = el('span', '', '\u200b');
+      mirror.append(marker);
+      document.body.append(mirror);
+      const y = marker.offsetTop, x = marker.offsetLeft;
+      const lineHeight = parseFloat(style.lineHeight);
+      if (y < textarea.scrollTop || y + lineHeight > textarea.scrollTop + textarea.clientHeight) textarea.scrollTop = Math.max(0, y - textarea.clientHeight / 3);
+      if (textarea.wrap !== 'soft' && (x < textarea.scrollLeft || x > textarea.scrollLeft + textarea.clientWidth - 32)) textarea.scrollLeft = Math.max(0, x - textarea.clientWidth / 3);
+      mirror.remove();
+      highlightEditorSearch();
+      if (!focus && active?.isConnected) active.focus({ preventScroll: true });
+    } else highlightSearch();
+    updateSearchTools();
+  }
+
+  function runSearch(anchor = null, reveal = true) {
+    stopSearch();
+    clearSearchHighlights();
+    search.matches = [];
+    search.index = -1;
+    search.text = document.querySelector('.editor-textarea')?.value ?? state.doc?.text ?? '';
+    searchStatus();
+    if (!search.open || !$('find-input').value) { updateSearchTools(); return; }
+    searchRequest('find', ({ matches }) => {
+      search.matches = matches;
+      if (matches.length) {
+        const found = anchor === null ? 0 : matches.findIndex(([start]) => start >= anchor);
+        search.index = found < 0 ? 0 : found;
+        if (reveal) revealSearchMatch();
+        else highlightEditorSearch();
+      }
+      if (search.feedback) { searchStatus(search.feedback); search.feedback = ''; }
+      else if (search.replacing) searchStatus(editable(state.doc) ? (search.regex ? '正则替换支持 $1、$<name> 捕获组，$& 表示完整匹配。' : '替换后可用 ⌘Z / Ctrl+Z 撤销。') : '当前文件只读，可查找，无法替换。');
+    });
+  }
+
+  function scheduleSearch(anchor = null, reveal = true) {
+    stopSearch();
+    search.matches = [];
+    search.index = -1;
+    clearSearchHighlights();
+    search.pending = true;
+    updateSearchTools();
+    search.timer = setTimeout(() => runSearch(anchor, reveal), 120);
+  }
+
+  function openSearch(replacing = false) {
+    if (state.doc?.text === undefined || state.saving || !$('unsaved-dialog').hidden) return;
+    const textarea = document.querySelector('.editor-textarea');
+    const selected = textarea ? textarea.value.slice(textarea.selectionStart, textarea.selectionEnd) : window.getSelection()?.toString();
+    if (!search.open && selected && !selected.includes('\n')) $('find-input').value = selected;
+    const redraw = !state.editing;
+    search.open = true;
+    search.replacing = replacing || search.replacing;
+    $('search-panel').hidden = false;
+    $('replace-row').hidden = !search.replacing;
+    $('btn-toggle-replace').setAttribute('aria-expanded', String(search.replacing));
+    $('btn-toggle-replace').setAttribute('aria-label', search.replacing ? '收起替换' : '展开替换');
+    if (search.replacing && editable(state.doc)) state.editing = true;
+    if (redraw) render();
+    else runSearch();
+    $('find-input').focus();
+    $('find-input').select();
+  }
+
+  function closeSearch(redraw = true) {
+    stopSearch();
+    clearSearchHighlights();
+    search.open = false;
+    search.matches = [];
+    search.index = -1;
+    $('search-panel').hidden = true;
+    updateSearchTools();
+    if (redraw && !state.editing) render();
+    if (redraw) (document.querySelector('.editor-textarea') || $('btn-find')).focus({ preventScroll: true });
+  }
+
+  function navigateSearch(delta) {
+    if (search.pending || !search.matches.length) return;
+    search.index = (search.index + delta + search.matches.length) % search.matches.length;
+    revealSearchMatch();
+  }
+
+  function replaceSearch(all = false) {
+    if (search.pending || !search.matches.length || !editable(state.doc) || state.saving) return;
+    const textarea = document.querySelector('.editor-textarea');
+    if (!textarea || textarea.value !== search.text) { runSearch(); return; }
+    const [start, end] = search.matches[search.index];
+    const count = all ? search.matches.length : 1;
+    const original = search.text;
+    const doc = state.doc;
+    searchRequest(all ? 'replaceAll' : 'replace', ({ text }) => {
+      if (state.doc !== doc || textarea.value !== original || state.saving) { runSearch(); return; }
+      if (text === original) { searchStatus('替换内容与原文相同，未修改文件。'); return; }
+      search.applying = true;
+      textarea.focus({ preventScroll: true });
+      textarea.setSelectionRange(all ? 0 : start, all ? original.length : end);
+      const inserted = all ? text : text.slice(start, text.length - (original.length - end));
+      // insertText 与原生撤销栈集成；备用路径仍触发同一 input 流程。
+      if (!document.execCommand('insertText', false, inserted)) {
+        textarea.setRangeText(inserted, textarea.selectionStart, textarea.selectionEnd, 'end');
+      }
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      search.applying = false;
+      const caret = textarea.selectionEnd;
+      search.feedback = `已替换 ${count} 处，可用 ⌘Z / Ctrl+Z 撤销。`;
+      runSearch(all ? 0 : caret + (start === end && !inserted.length ? 1 : 0));
+      $('replace-input').focus({ preventScroll: true });
+    });
+  }
+
+  $('btn-find').onclick = () => search.open ? closeSearch() : openSearch();
+  $('btn-find-close').onclick = () => closeSearch();
+  $('btn-find-prev').onclick = () => navigateSearch(-1);
+  $('btn-find-next').onclick = () => navigateSearch(1);
+  $('find-input').addEventListener('input', () => scheduleSearch());
+  $('btn-toggle-replace').onclick = () => {
+    if (!search.replacing) openSearch(true);
+    else {
+      search.replacing = false;
+      $('replace-row').hidden = true;
+      $('btn-toggle-replace').setAttribute('aria-expanded', 'false');
+      $('btn-toggle-replace').setAttribute('aria-label', '展开替换');
+      searchStatus();
+    }
+  };
+  for (const [id, key] of [['btn-regex', 'regex'], ['btn-match-case', 'matchCase']]) {
+    $(id).onclick = () => {
+      search[key] = !search[key];
+      $(id).setAttribute('aria-pressed', String(search[key]));
+      runSearch();
+      $('find-input').focus();
+    };
+  }
+  $('search-panel').addEventListener('keydown', (event) => {
+    if (event.isComposing) return;
+    if (event.key === 'Enter' && event.target.tagName === 'INPUT') {
+      event.preventDefault();
+      if (event.target.id === 'replace-input') replaceSearch(event.metaKey || event.ctrlKey);
+      else navigateSearch(event.shiftKey ? -1 : 1);
+    }
+  });
+  $('btn-replace').onclick = () => replaceSearch();
+  $('btn-replace-all').onclick = () => replaceSearch(true);
+
   // ---------- 交互 ----------
+
+  $('btn-swap').onclick = () => {
+    state.previewFirst = !state.previewFirst;
+    store.set('previewFirst', state.previewFirst);
+    document.querySelector('.editor-wrap')?.classList.toggle('preview-first', state.previewFirst);
+    $('btn-swap').setAttribute('aria-pressed', String(state.previewFirst));
+  };
 
   $('btn-wrap').onclick = () => {
     state.wrap = !state.wrap;
     store.set('wrap', state.wrap);
     const box = document.querySelector('.code-wrap');
     if (box) box.classList.toggle('wrap', state.wrap);
+    const textarea = document.querySelector('.editor-textarea');
+    if (textarea) textarea.wrap = state.wrap ? 'soft' : 'off';
+    syncEditorHighlights();
     $('btn-wrap').classList.toggle('on', state.wrap);
+    $('btn-wrap').setAttribute('aria-pressed', String(state.wrap));
   };
 
   $('btn-toc').onclick = () => {
@@ -684,19 +1446,63 @@
     store.set('toc', state.toc);
     $('toc').hidden = !state.toc;
     $('btn-toc').classList.toggle('on', state.toc);
+    $('btn-toc').setAttribute('aria-pressed', String(state.toc));
   };
 
   $('btn-copy-path').onclick = async () => {
-    const b = $('btn-copy-path');
     try {
       await navigator.clipboard.writeText(state.doc.path);
-      b.textContent = '已复制';
+      buttonLabel('btn-copy-path', '已复制');
     } catch (_) {
       window.prompt('复制路径：', state.doc.path);
     }
-    setTimeout(() => { b.textContent = '复制路径'; }, 1200);
+    setTimeout(() => { buttonLabel('btn-copy-path', '复制路径'); }, 1200);
   };
 
+  $('btn-edit').onclick = () => {
+    if (state.editing && search.replacing) $('btn-toggle-replace').click();
+    state.editing = !state.editing;
+    render();
+  };
+  $('btn-save').onclick = () => saveDocument();
+  $('btn-save-as').onclick = () => saveDocument(true);
+  $('btn-revert').onclick = async () => {
+    if (state.saving) return;
+    const choice = await askChoice('放弃当前修改？', '恢复到上次保存时的内容。', ['放弃修改', '继续编辑', '取消']);
+    if (choice === 0) { state.doc.text = state.doc.savedText; state.message = ''; render(); }
+  };
+  document.addEventListener('keydown', (event) => {
+    const command = event.metaKey || event.ctrlKey;
+    const key = event.key.toLowerCase();
+    if (command && ((key === 'f' && !event.shiftKey) || (key === 'h' && event.ctrlKey && !event.metaKey)) && state.doc?.text !== undefined) {
+      event.preventDefault();
+      openSearch(key === 'h' || event.altKey);
+    }
+    if (search.open && command && key === 'g' && $('unsaved-dialog').hidden) {
+      event.preventDefault();
+      navigateSearch(event.shiftKey ? -1 : 1);
+    }
+    if (event.key === 'Escape' && $('unsaved-dialog').hidden) {
+      if ($('tools-more').open) {
+        $('tools-more').open = false;
+        $('tools-more').querySelector('summary').focus();
+      } else if (search.open) { event.preventDefault(); closeSearch(); }
+    }
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's' && editable(state.doc)) {
+      event.preventDefault();
+      if ($('unsaved-dialog').hidden) saveDocument(event.shiftKey);
+    }
+  });
+  document.addEventListener('click', (event) => {
+    const menu = $('tools-more');
+    if (!menu.contains(event.target) || event.target.closest('.menu-items button')) menu.open = false;
+  });
+  document.addEventListener('focusin', (event) => {
+    if (!$('tools-more').contains(event.target)) $('tools-more').open = false;
+  });
+  window.addEventListener('beforeunload', (event) => {
+    if (dirty() || state.saving) { event.preventDefault(); event.returnValue = ''; }
+  });
   $('btn-open').onclick = () => $('file-input').click();
   $('file-input').onchange = (e) => { if (e.target.files[0]) openFile(e.target.files[0]); e.target.value = ''; };
 

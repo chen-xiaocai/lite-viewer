@@ -1,8 +1,8 @@
 -- Lite Viewer：接收访达 / 程序坞的打开请求，交给 render.sh 生成页面并在浏览器中打开
 
 on run
-	set res to POSIX path of (path to resource "viewer.html")
-	do shell script "open -b com.google.Chrome " & quoted form of res & " || open " & quoted form of res
+	set script_ to POSIX path of (path to resource "render.sh")
+	do shell script "/bin/bash " & quoted form of script_
 end run
 
 on open theItems
