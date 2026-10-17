@@ -121,7 +121,6 @@ def main():
                 ('live.tsv', '名称\t数值\n中文\t1\n', '名称\t数值\n新中文\t2\n', 'tbody', '新中文'),
                 ('live.py', 'print("中文")\n', 'print("新中文")\n', 'code', '新中文'),
                 ('live.yaml', '名称: 中文\n', '名称: 新中文\n', 'code', '新中文'),
-                ('live.txt', '中文 \\u4e2d', '新中文 \\u4e2d', 'code', r'\u4e2d'),
             ]:
                 source = folder / name
                 source.write_text(initial)
@@ -138,6 +137,19 @@ def main():
                 expect(page.locator('#notice')).to_contain_text('已保存')
                 expect(page.locator('.editor-preview ' + selector)).to_contain_text(text)
                 assert source.read_text() == edited
+
+            # 纯文本没有渲染需求：编辑模式为单栏，无预览栏、无左右翻转。
+            note = folder / 'note.txt'
+            note.write_text('第一行\n')
+            page.goto(make_page(folder, server, note))
+            page.locator('#btn-edit').click()
+            expect(page.locator('textarea')).to_be_visible()
+            expect(page.locator('.editor-preview')).to_have_count(0)
+            expect(page.locator('#btn-swap')).to_be_hidden()
+            page.locator('textarea').fill('第二行\n')
+            page.locator('#btn-save').click()
+            expect(page.locator('#notice')).to_contain_text('已保存')
+            assert note.read_text() == '第二行\n'
 
             source = folder / 'invalid.json'
             source.write_text('{"中文":1}')

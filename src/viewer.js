@@ -272,6 +272,7 @@
   };
   const dirty = () => state.doc && state.doc.text !== state.doc.savedText;
   const editable = (d) => d && d.text !== undefined && !d.truncated && !d.encoding.includes('无效字节');
+  const singlePane = (d) => d.kind === 'text' && !d.lang;
 
   const MODES = {
     markdown: [['preview', '预览']],
@@ -359,7 +360,7 @@
     $('btn-revert').hidden = !canEdit || !changed;
     $('btn-revert').disabled = state.saving;
     $('btn-edit').disabled = state.saving;
-    $('btn-swap').hidden = !canEdit || !state.editing;
+    $('btn-swap').hidden = !canEdit || !state.editing || singlePane(d);
     $('btn-swap').setAttribute('aria-pressed', String(state.previewFirst));
     $('btn-open').disabled = state.saving;
     $('btn-find').hidden = d.text === undefined;
@@ -542,19 +543,22 @@
   }
 
   function refreshEditorPreview(d = state.doc, preview = document.querySelector('.editor-preview-content')) {
-    if (!preview || state.doc !== d) return;
+    if (state.doc !== d) return;
     const msgs = documentNotices();
-    const mode = state.mode;
-    try { preview.replaceChildren(RENDER[d.kind](d, msgs, mode)); }
-    catch (error) {
-      console.error(error);
-      preview.replaceChildren(el('div', 'empty', '预览失败：' + error.message));
+    if (preview) {
+      const mode = state.mode;
+      try { preview.replaceChildren(RENDER[d.kind](d, msgs, mode)); }
+      catch (error) {
+        console.error(error);
+        preview.replaceChildren(el('div', 'empty', '预览失败：' + error.message));
+      }
     }
     notice(msgs);
   }
 
   function editorView(d) {
-    const box = el('div', 'editor-wrap split' + (state.previewFirst ? ' preview-first' : ''));
+    const single = singlePane(d);
+    const box = el('div', 'editor-wrap' + (single ? ' single' : ' split' + (state.previewFirst ? ' preview-first' : '')));
     const pane = el('div', 'editor-pane');
     pane.append(el('div', 'editor-label', '源码 · ' + d.encoding + ' · ' + d.newline));
     const textarea = el('textarea', 'editor-textarea');
@@ -572,11 +576,14 @@
     textarea.addEventListener('scroll', syncEditorHighlights);
     new ResizeObserver(syncEditorHighlights).observe(textarea);
     let timer;
-    const previewPane = el('div', 'editor-preview');
-    previewPane.append(el('div', 'editor-label', d.kind === 'text' ? '预览 · 代码 / 文本' : '预览'));
-    const preview = el('div', 'editor-preview-content');
-    previewPane.append(preview);
-    box.append(previewPane);
+    let preview = null;
+    if (!single) {
+      const previewPane = el('div', 'editor-preview');
+      previewPane.append(el('div', 'editor-label', d.kind === 'text' ? '预览 · 代码' : '预览'));
+      preview = el('div', 'editor-preview-content');
+      previewPane.append(preview);
+      box.append(previewPane);
+    }
     const refreshPreview = (initial = false) => {
       if (state.doc !== d || (!initial && (!state.editing || !box.isConnected))) return;
       refreshEditorPreview(d, preview);
