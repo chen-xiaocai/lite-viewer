@@ -16,7 +16,6 @@
 
   const ICONS = {
     toc: '<path d="M8 5h12M8 12h12M8 19h12M3 5h.01M3 12h.01M3 19h.01"/>',
-    wrap: '<path d="M3 5h18M3 10h13a4 4 0 0 1 0 8h-5m3-3-3 3 3 3M3 15h3"/>',
     swap: '<path d="M4 7h16m-4-4 4 4-4 4M20 17H4m4-4-4 4 4 4"/>',
     search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
     edit: '<path d="m16 3 5 5M4 20l5-1L21 7a2 2 0 0 0-5-5L4 14z"/>',
@@ -264,7 +263,7 @@
     set(k, v) { try { localStorage.setItem('lv.' + k, JSON.stringify(v)); } catch (_) { /* 无痕窗口等场景下不可用 */ } },
   };
 
-  const state = { doc: null, mode: null, editing: false, saving: false, message: '', wrap: store.get('wrap', false), toc: store.get('toc', true), previewFirst: store.get('previewFirst', false) };
+  const state = { doc: null, mode: null, editing: false, saving: false, message: '', toc: store.get('toc', true), previewFirst: store.get('previewFirst', false) };
   const embedded = $('lv-doc');
   const bridgeMetadata = $('lv-bridge');
   const bridge = {
@@ -275,12 +274,12 @@
   const editable = (d) => d && d.text !== undefined && !d.truncated && !d.encoding.includes('无效字节');
 
   const MODES = {
-    markdown: [['preview', '预览'], ['source', '源码']],
-    json: [['tree', '树'], ['pretty', '格式化'], ['source', '源码']],
-    jsonl: [['tree', '树'], ['source', '源码']],
-    csv: [['table', '表格'], ['source', '源码']],
-    tsv: [['table', '表格'], ['source', '源码']],
-    svg: [['image', '图片'], ['source', '源码']],
+    markdown: [['preview', '预览']],
+    json: [['tree', '树'], ['pretty', '格式化']],
+    jsonl: [['tree', '树']],
+    csv: [['table', '表格']],
+    tsv: [['table', '表格']],
+    svg: [['image', '图片']],
   };
 
   // ---------- 顶栏 ----------
@@ -365,7 +364,6 @@
     $('btn-open').disabled = state.saving;
     $('btn-find').hidden = d.text === undefined;
     $('btn-find').disabled = state.saving;
-    $('btn-wrap').setAttribute('aria-pressed', String(state.wrap));
     $('btn-toc').setAttribute('aria-pressed', String(state.toc));
     const textarea = document.querySelector('.editor-textarea');
     if (textarea) textarea.readOnly = state.saving;
@@ -546,7 +544,7 @@
   function refreshEditorPreview(d = state.doc, preview = document.querySelector('.editor-preview-content')) {
     if (!preview || state.doc !== d) return;
     const msgs = documentNotices();
-    const mode = state.mode === 'source' ? MODES[d.kind]?.[0][0] : state.mode;
+    const mode = state.mode;
     try { preview.replaceChildren(RENDER[d.kind](d, msgs, mode)); }
     catch (error) {
       console.error(error);
@@ -562,7 +560,7 @@
     const textarea = el('textarea', 'editor-textarea');
     textarea.setAttribute('aria-label', '编辑 ' + d.name);
     textarea.spellcheck = false;
-    textarea.wrap = state.wrap ? 'soft' : 'off';
+    textarea.wrap = 'off';
     let savedSource = d.savedText;
     let savedDisplay = editorText(d, savedSource);
     textarea.value = d.text === savedSource ? savedDisplay : editorText(d);
@@ -603,8 +601,6 @@
         document.execCommand('insertText', false, '\t');
       }
     });
-    $('btn-wrap').hidden = false;
-    $('btn-wrap').classList.toggle('on', state.wrap);
     refreshPreview(true);
     return box;
   }
@@ -623,20 +619,17 @@
     }
     const nav = $('modes');
     nav.replaceChildren(...modes.map(([m, label]) => {
-      const previewMode = search.open && !state.editing ? 'source' : (state.editing && state.mode === 'source' ? modes[0]?.[0] : state.mode);
-      const b = el('button', m === previewMode ? 'on' : '', label);
+      const b = el('button', m === state.mode ? 'on' : '', label);
       b.type = 'button';
       b.onclick = () => {
         if (state.saving) return;
         if (search.open && !state.editing) closeSearch(false);
         state.mode = m;
         store.set('mode.' + d.kind, m);
-        if (state.editing && m !== 'source') {
+        if (state.editing) {
           nav.querySelectorAll('button').forEach((button) => button.classList.toggle('on', button === b));
           refreshEditorPreview();
         } else {
-          if (search.replacing) $('btn-toggle-replace').click();
-          state.editing = false;
           render();
         }
       };
@@ -651,7 +644,6 @@
     toc.hidden = true;
     toc.replaceChildren();
     $('btn-toc').hidden = true;
-    $('btn-wrap').hidden = true;
     setMeta();
 
     let content;
@@ -671,12 +663,8 @@
   }
 
   const RENDER = {
-    markdown(d, msgs, mode = state.mode) {
-      if (mode === 'source') return sourceView(d.text, 'markdown');
-      return markdownView(d, msgs);
-    },
+    markdown(d, msgs) { return markdownView(d, msgs); },
     json(d, msgs, mode = state.mode) {
-      if (mode === 'source') return sourceView(d.text, 'json');
       let value;
       try {
         value = parseJson(d.text);
@@ -689,14 +677,10 @@
       root.append(jsonNode(undefined, value, 0));
       return root;
     },
-    jsonl(d, msgs, mode = state.mode) {
-      if (mode === 'source') return sourceView(d.text, 'json');
-      return jsonlView(d, msgs);
-    },
-    csv(d, msgs, mode = state.mode) { return mode === 'source' ? sourceView(d.text, null) : tableView(d.text, null); },
-    tsv(d, msgs, mode = state.mode) { return mode === 'source' ? sourceView(d.text, null) : tableView(d.text, '\t'); },
-    svg(d, msgs, mode = state.mode) {
-      if (mode === 'source') return sourceView(d.text, 'xml');
+    jsonl(d, msgs) { return jsonlView(d, msgs); },
+    csv(d) { return tableView(d.text, null); },
+    tsv(d) { return tableView(d.text, '\t'); },
+    svg(d) {
       if (d.previewUrl) URL.revokeObjectURL(d.previewUrl);
       d.previewUrl = URL.createObjectURL(new Blob([d.text], { type: 'image/svg+xml' }));
       return imageView({ ...d, imageUrl: d.previewUrl });
@@ -709,9 +693,7 @@
   // ---------- 源码 ----------
 
   function sourceView(text, lang) {
-    $('btn-wrap').hidden = false;
-    $('btn-wrap').classList.toggle('on', state.wrap);
-    const box = el('div', 'code-wrap' + (state.wrap ? ' wrap' : ''));
+    const box = el('div', 'code-wrap');
     const n = lineCount(text);
     const nums = new Array(n);
     for (let i = 0; i < n; i++) nums[i] = i + 1;
@@ -1188,7 +1170,6 @@
     const overlay = document.querySelector('.editor-highlights');
     if (!textarea || !overlay) return;
     overlay.style.width = textarea.clientWidth + 'px';
-    overlay.classList.toggle('wrap', textarea.wrap === 'soft');
     overlay.scrollTop = textarea.scrollTop;
     overlay.scrollLeft = textarea.scrollLeft;
   }
@@ -1273,7 +1254,7 @@
         position: 'fixed', visibility: 'hidden', pointerEvents: 'none', top: '0', left: '0',
         width: textarea.clientWidth + 'px', font: style.font, lineHeight: style.lineHeight,
         padding: style.padding, tabSize: style.tabSize, boxSizing: 'border-box',
-        whiteSpace: textarea.wrap === 'soft' ? 'pre-wrap' : 'pre', overflowWrap: style.overflowWrap,
+        whiteSpace: 'pre', overflowWrap: style.overflowWrap,
       });
       mirror.textContent = textarea.value.slice(0, match[0]);
       const marker = el('span', '', '\u200b');
@@ -1282,7 +1263,7 @@
       const y = marker.offsetTop, x = marker.offsetLeft;
       const lineHeight = parseFloat(style.lineHeight);
       if (y < textarea.scrollTop || y + lineHeight > textarea.scrollTop + textarea.clientHeight) textarea.scrollTop = Math.max(0, y - textarea.clientHeight / 3);
-      if (textarea.wrap !== 'soft' && (x < textarea.scrollLeft || x > textarea.scrollLeft + textarea.clientWidth - 32)) textarea.scrollLeft = Math.max(0, x - textarea.clientWidth / 3);
+      if (x < textarea.scrollLeft || x > textarea.scrollLeft + textarea.clientWidth - 32) textarea.scrollLeft = Math.max(0, x - textarea.clientWidth / 3);
       mirror.remove();
       highlightEditorSearch();
       if (!focus && active?.isConnected) active.focus({ preventScroll: true });
@@ -1328,12 +1309,12 @@
     if (!search.open && selected && !selected.includes('\n')) $('find-input').value = selected;
     const redraw = !state.editing;
     search.open = true;
-    search.replacing = replacing || search.replacing;
+    search.replacing = replacing;
     $('search-panel').hidden = false;
     $('replace-row').hidden = !search.replacing;
     $('btn-toggle-replace').setAttribute('aria-expanded', String(search.replacing));
     $('btn-toggle-replace').setAttribute('aria-label', search.replacing ? '收起替换' : '展开替换');
-    if (search.replacing && editable(state.doc)) state.editing = true;
+    if (editable(state.doc)) state.editing = true;
     if (redraw) render();
     else runSearch();
     $('find-input').focus();
@@ -1344,6 +1325,7 @@
     stopSearch();
     clearSearchHighlights();
     search.open = false;
+    search.replacing = false;
     search.matches = [];
     search.index = -1;
     $('search-panel').hidden = true;
@@ -1427,18 +1409,6 @@
     store.set('previewFirst', state.previewFirst);
     document.querySelector('.editor-wrap')?.classList.toggle('preview-first', state.previewFirst);
     $('btn-swap').setAttribute('aria-pressed', String(state.previewFirst));
-  };
-
-  $('btn-wrap').onclick = () => {
-    state.wrap = !state.wrap;
-    store.set('wrap', state.wrap);
-    const box = document.querySelector('.code-wrap');
-    if (box) box.classList.toggle('wrap', state.wrap);
-    const textarea = document.querySelector('.editor-textarea');
-    if (textarea) textarea.wrap = state.wrap ? 'soft' : 'off';
-    syncEditorHighlights();
-    $('btn-wrap').classList.toggle('on', state.wrap);
-    $('btn-wrap').setAttribute('aria-pressed', String(state.wrap));
   };
 
   $('btn-toc').onclick = () => {

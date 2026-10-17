@@ -142,7 +142,6 @@ def main():
             source = folder / 'invalid.json'
             source.write_text('{"中文":1}')
             page.goto(make_page(folder, server, source))
-            page.get_by_role('button', name='源码', exact=True).click()
             page.locator('#btn-edit').click()
             expect(page.locator('.editor-preview .json')).to_contain_text('中文')
             page.locator('textarea').fill('{ invalid 中文')

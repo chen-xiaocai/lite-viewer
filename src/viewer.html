@@ -17,7 +17,6 @@
   <div class="tools" role="group" aria-label="文件工具">
     <div id="view-tools" class="tool-group">
       <button id="btn-toc" class="icon-button" data-icon="toc" type="button" hidden title="显示/隐藏目录" aria-label="目录" aria-pressed="false"></button>
-      <button id="btn-wrap" class="icon-button" data-icon="wrap" type="button" hidden title="自动换行" aria-label="换行" aria-pressed="false"></button>
       <button id="btn-swap" class="icon-button" data-icon="swap" type="button" hidden title="交换源码和预览的位置" aria-label="左右翻转" aria-pressed="false"></button>
     </div>
     <div class="tool-group">
@@ -44,16 +43,20 @@
         <button id="btn-match-case" class="search-option" type="button" title="区分大小写" aria-label="区分大小写" aria-pressed="false">Aa</button>
         <button id="btn-regex" class="search-option" type="button" title="使用正则表达式" aria-label="使用正则表达式" aria-pressed="false">.*</button>
       </div>
-      <span id="search-count" class="search-count" aria-live="polite"></span>
-      <button id="btn-find-prev" class="icon-button" data-icon="up" type="button" title="上一个（Shift+Enter）" aria-label="上一个匹配"></button>
-      <button id="btn-find-next" class="icon-button" data-icon="down" type="button" title="下一个（Enter）" aria-label="下一个匹配"></button>
-      <button id="btn-find-close" class="icon-button" data-icon="close" type="button" title="关闭（Esc）" aria-label="关闭查找"></button>
+      <div class="search-nav">
+        <span id="search-count" class="search-count" aria-live="polite"></span>
+        <button id="btn-find-prev" class="icon-button" data-icon="up" type="button" title="上一个（Shift+Enter）" aria-label="上一个匹配"></button>
+        <button id="btn-find-next" class="icon-button" data-icon="down" type="button" title="下一个（Enter）" aria-label="下一个匹配"></button>
+        <button id="btn-find-close" class="icon-button" data-icon="close" type="button" title="关闭（Esc）" aria-label="关闭查找"></button>
+      </div>
     </div>
     <div id="replace-row" class="search-row replace-row" hidden>
-      <span class="replace-indent"></span>
+      <span class="replace-indent" aria-hidden="true"></span>
       <div class="search-field"><input id="replace-input" type="text" aria-label="替换内容" placeholder="替换为" autocomplete="off" spellcheck="false"></div>
-      <button id="btn-replace" type="button">替换</button>
-      <button id="btn-replace-all" type="button">全部替换</button>
+      <div class="search-actions">
+        <button id="btn-replace" type="button">替换</button>
+        <button id="btn-replace-all" type="button">全部替换</button>
+      </div>
     </div>
     <div id="search-status" class="search-status" role="status"></div>
   </section>

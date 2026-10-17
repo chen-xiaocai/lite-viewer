@@ -132,20 +132,21 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
 #bar .menu-items .danger { color: var(--err); border-top: 1px solid var(--border); border-radius: 0 0 5px 5px; margin-top: 4px; }
 
 /* ---------- 查找与替换 ---------- */
-.search-panel { flex: 1 0 100%; border-top: 1px solid var(--border); padding-top: 10px; }
-.search-row { display: flex; align-items: center; gap: 6px; max-width: 720px; margin-left: auto; }
-.search-field { display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; padding: 2px 4px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); }
+.search-panel { flex: 1 0 100%; border-top: 1px solid var(--border); padding: 10px 0 6px; }
+.search-row { display: flex; align-items: center; gap: 6px; }
+.search-field { display: flex; align-items: center; gap: 2px; flex: 0 1 640px; min-width: 0; padding: 2px 4px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); }
 .search-field:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-bg); }
 .search-field:has([aria-invalid="true"]) { border-color: var(--err); }
 .search-field input { width: 100%; min-width: 0; padding: 3px 6px; border: 0; outline: 0; background: transparent; color: var(--fg); font: 12px/22px var(--mono); }
 .search-field input::placeholder { color: var(--fg-soft); font-family: var(--sans); }
 #bar .search-option { min-height: 26px; height: 26px; padding: 1px 5px; font: 12px/20px var(--mono); border-radius: 4px; }
+.search-nav, .search-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; }
 .search-count { min-width: 64px; text-align: center; color: var(--fg-soft); font: 11px var(--mono); white-space: nowrap; }
-.replace-row { margin-top: 6px; padding-right: 38px; }
+.replace-row { margin-top: 6px; }
 .replace-indent { flex: 0 0 32px; }
-#bar .replace-row > button { border-color: var(--border); color: var(--fg); }
+#bar .search-actions > button { border-color: var(--border); color: var(--fg); }
 #btn-toggle-replace[aria-expanded="true"] .icon { transform: rotate(90deg); }
-.search-status { max-width: 682px; margin: 5px 0 0 auto; color: var(--fg-soft); font-size: 11px; overflow-wrap: anywhere; }
+.search-status { margin: 5px 0 0 38px; color: var(--fg-soft); font-size: 11px; overflow-wrap: anywhere; }
 .search-status:empty { display: none; }
 .search-status.error { color: var(--err); }
 ::highlight(lv-search) { background: var(--mark); color: var(--fg); }
@@ -164,11 +165,9 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
   #bar .tools { margin-left: auto; }
   #bar .seg { order: 0; }
   #btn-edit .button-label, #btn-save .button-label { display: none; }
-  .search-row { flex-wrap: wrap; gap: 4px; }
-  .search-field { flex-basis: calc(100% - 40px); }
-  .search-count { margin-left: 36px; margin-right: auto; }
-  .replace-row { padding-right: 0; }
-  #btn-replace { margin-left: 36px; }
+  .search-row { flex-wrap: wrap; }
+  .search-field { flex: 1 1 calc(100% - 38px); }
+  .search-nav, .search-actions { margin-left: 38px; }
 }
 
 .notice { padding: 6px 16px; background: var(--warn-bg); color: var(--warn-fg); font-size: 13px; border-bottom: 1px solid var(--border); }
@@ -212,8 +211,6 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
 }
 pre.src { flex: 1; min-width: 0; margin: 0; padding: 12px 16px 24px; overflow-x: auto; tab-size: 4; }
 pre.src code { font: inherit; }
-.wrap pre.src { white-space: pre-wrap; word-break: break-word; overflow-x: visible; }
-.wrap .gutter { display: none; }
 
 /* ---------- 编辑器 ---------- */
 body.editing { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
@@ -230,7 +227,6 @@ body.editing #toc { position: static; max-height: none; overscroll-behavior: con
 .editor-label { flex-shrink: 0; padding: 7px 12px; color: var(--fg-soft); background: var(--bg-soft); border-bottom: 1px solid var(--border); font: 12px/1.4 var(--sans); }
 .editor-content { display: flex; flex: 1; position: relative; min-height: 0; overflow: hidden; }
 .editor-highlights { position: absolute; inset: 0; margin: 0; padding: 12px 16px 24px; overflow: hidden; font: inherit; tab-size: 4; white-space: pre; color: transparent; pointer-events: none; }
-.editor-highlights.wrap { white-space: pre-wrap; overflow-wrap: break-word; }
 .editor-highlights mark { color: transparent; background: var(--mark); border-radius: 2px; }
 .editor-highlights mark.current { background: color-mix(in srgb, var(--accent) 30%, transparent); outline: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); }
 .editor-highlights mark.zero { display: inline-block; width: 2px; margin-right: -2px; height: 1em; vertical-align: text-bottom; }
@@ -240,7 +236,6 @@ body.editing #toc { position: static; max-height: none; overscroll-behavior: con
   padding: 12px 16px 24px; background: transparent; color: var(--fg); font: inherit;
   tab-size: 4; white-space: pre; overflow: auto; overscroll-behavior: contain;
 }
-.editor-textarea[wrap="soft"] { white-space: pre-wrap; overflow-wrap: break-word; }
 .editor-preview { display: flex; flex-direction: column; background: var(--bg); }
 .editor-preview-content { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 @media (max-width: 860px) {
