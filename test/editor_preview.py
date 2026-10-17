@@ -45,7 +45,7 @@ def main():
             expect(page.locator('.editor-preview .json')).to_contain_text('123456789012345678901234567890')
             expect(page.locator('#name')).not_to_contain_text('未保存')
             page.locator('#btn-save').click()
-            expect(page.locator('#notice')).to_contain_text('已保存')
+            expect(page.locator('#toast')).to_contain_text('已保存')
             assert source.read_bytes() == original
             copy = folder / 'copy.json'
             with patch.object(bridge, 'choose_save_path', return_value=str(copy)):
@@ -57,13 +57,13 @@ def main():
             editor.fill(readable)
             expect(page.locator('#name')).not_to_contain_text('未保存')
             page.locator('#btn-save').click()
-            expect(page.locator('#notice')).to_contain_text('已保存')
+            expect(page.locator('#toast')).to_contain_text('已保存')
             assert copy.read_bytes() == original
             edited = readable.replace('你好', '您好')
             editor.fill(edited)
             expect(page.locator('.editor-preview .json')).to_contain_text('您好')
             page.locator('#btn-save').click()
-            expect(page.locator('#notice')).to_contain_text('已保存')
+            expect(page.locator('#toast')).to_contain_text('已保存')
             assert copy.read_bytes() == b'\xef\xbb\xbf' + edited.replace('\n', '\r\n').encode()
             assert '"duplicate": 1, "duplicate": 2' in copy.read_text(encoding='utf-8-sig')
             assert json.loads(copy.read_text(encoding='utf-8-sig'))['number'] == json.loads(raw)['number']
@@ -134,7 +134,7 @@ def main():
                 if name.endswith('jsonl'):
                     expect(page.locator('#notice')).to_contain_text('不是合法 JSON')
                 page.locator('#btn-save').click()
-                expect(page.locator('#notice')).to_contain_text('已保存')
+                expect(page.locator('#toast')).to_contain_text('已保存')
                 expect(page.locator('.editor-preview ' + selector)).to_contain_text(text)
                 assert source.read_text() == edited
 
@@ -148,7 +148,7 @@ def main():
             expect(page.locator('#btn-swap')).to_be_hidden()
             page.locator('textarea').fill('第二行\n')
             page.locator('#btn-save').click()
-            expect(page.locator('#notice')).to_contain_text('已保存')
+            expect(page.locator('#toast')).to_contain_text('已保存')
             assert note.read_text() == '第二行\n'
 
             source = folder / 'invalid.json'
@@ -160,13 +160,13 @@ def main():
             expect(page.locator('#notice')).to_contain_text('JSON 解析失败')
             page.locator('#btn-save').click()
             expect(page.locator('#notice')).to_contain_text('JSON 解析失败')
-            expect(page.locator('#notice')).to_contain_text('已保存')
+            expect(page.locator('#toast')).to_contain_text('已保存')
             assert source.read_text() == '{ invalid 中文'
             page.locator('textarea').fill('{"中文":2}')
             expect(page.locator('#notice')).to_be_hidden()
             expect(page.locator('.editor-preview .json')).to_contain_text('中文')
             page.locator('#btn-save').click()
-            expect(page.locator('#notice')).to_contain_text('已保存')
+            expect(page.locator('#toast')).to_contain_text('已保存')
 
             svg = folder / 'live.svg'
             svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="20"><text>中文</text></svg>')
@@ -176,7 +176,7 @@ def main():
             page.locator('textarea').fill(svg.read_text().replace('width="10"', 'width="30"'))
             page.wait_for_function('document.querySelector(".editor-preview img").naturalWidth === 30')
             page.locator('#btn-save').click()
-            expect(page.locator('#notice')).to_contain_text('已保存')
+            expect(page.locator('#toast')).to_contain_text('已保存')
             page.wait_for_function('document.querySelector(".editor-preview img").naturalWidth === 30')
             assert not errors, errors
             print('PASS: JSON/JSONL/CSV/TSV/code/config/text/SVG live previews, parse error recovery and preview after saving; no page errors')

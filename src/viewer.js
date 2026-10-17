@@ -251,7 +251,6 @@
     });
     state.mode = null;
     state.editing = false;
-    state.message = '';
     render();
     window.scrollTo(0, 0);
   }
@@ -263,7 +262,7 @@
     set(k, v) { try { localStorage.setItem('lv.' + k, JSON.stringify(v)); } catch (_) { /* 无痕窗口等场景下不可用 */ } },
   };
 
-  const state = { doc: null, mode: null, editing: false, saving: false, message: '', toc: store.get('toc', true), previewFirst: store.get('previewFirst', false) };
+  const state = { doc: null, mode: null, editing: false, saving: false, toc: store.get('toc', true), previewFirst: store.get('previewFirst', false) };
   const embedded = $('lv-doc');
   const bridgeMetadata = $('lv-bridge');
   const bridge = {
@@ -325,6 +324,19 @@
     n.textContent = msgs.join('　');
   }
 
+  let toastTimer = null;
+  function toast(message) {
+    const box = $('toast');
+    $('toast-text').textContent = message;
+    box.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { box.hidden = true; }, 3200);
+  }
+  $('toast-close').onclick = () => {
+    clearTimeout(toastTimer);
+    $('toast').hidden = true;
+  };
+
   function documentNotices() {
     const d = state.doc;
     const msgs = [];
@@ -332,7 +344,6 @@
     if (d.encoding?.includes('无效字节')) msgs.push('文本中含有无法解码的字节，无法安全编辑。');
     if (d.mixedNewlines) msgs.push(`文件混用了多种换行；修改后保存将统一为 ${d.newline}。`);
     if (editable(d) && !d.path && !d.handle) msgs.push('当前文件没有原路径，请先另存为；另存成功后可直接保存。');
-    if (state.message) msgs.push(state.message);
     return msgs;
   }
 
@@ -437,7 +448,7 @@
     fresh.handle = d.handle;
     state.doc = fresh;
     if (!editable(fresh)) state.editing = false;
-    state.message = '已重新加载磁盘上的文件。';
+    toast('已重新加载磁盘上的文件。');
     render();
   }
 
@@ -503,7 +514,7 @@
           const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
           const a = el('a'); a.href = url; a.download = d.name; a.click();
           setTimeout(() => URL.revokeObjectURL(url), 60000);
-          state.message = '已下载副本；浏览器未提供文件句柄，后续保存仍需另存为。';
+          toast('已下载副本；浏览器未提供文件句柄，后续保存仍需另存为。');
           return false;
         }
         const file = await d.handle.getFile();
@@ -515,7 +526,7 @@
       d.kind = kindOf(d.name);
       if (d.kind === 'image') d.kind = 'text';
       d.lang = langOf(d.name);
-      state.message = '已保存：' + (d.path || d.name);
+      toast('已保存：' + (d.path || d.name));
       updateTools();
       if (!state.editing || d.kind !== previousKind) render();
       return true;
@@ -526,12 +537,12 @@
         const choice = await askChoice('文件已在其他程序中修改', '重新加载会放弃当前修改；覆盖会替换磁盘内容。', ['重新加载', '覆盖', '取消']);
         if (choice === 0) {
           try { await reloadDocument(); }
-          catch (reloadError) { state.message = '重新加载失败：' + reloadError.message; }
+          catch (reloadError) { toast('重新加载失败：' + reloadError.message); }
         }
         if (choice === 1) return await saveDocument(false, true);
       } else if (error.code !== 'cancelled' && error.name !== 'AbortError') {
         console.error(error);
-        state.message = '保存失败：' + error.message;
+        toast('保存失败：' + error.message);
       }
       return false;
     } finally {
@@ -569,9 +580,23 @@
     let savedDisplay = editorText(d, savedSource);
     textarea.value = d.text === savedSource ? savedDisplay : editorText(d);
     const editorContent = el('div', 'editor-content');
+    const gutter = el('pre', 'editor-gutter');
+    gutter.setAttribute('aria-hidden', 'true');
+    const scroll = el('div', 'editor-scroll');
     const highlights = el('pre', 'editor-highlights');
     highlights.setAttribute('aria-hidden', 'true');
-    editorContent.append(highlights, textarea);
+    scroll.append(highlights, textarea);
+    editorContent.append(gutter, scroll);
+    let gutterLines = -1;
+    const updateGutter = () => {
+      let n = 1;
+      for (let i = textarea.value.indexOf('\n'); i !== -1; i = textarea.value.indexOf('\n', i + 1)) n++;
+      if (n === gutterLines) return;
+      gutterLines = n;
+      const nums = new Array(n);
+      for (let i = 0; i < n; i++) nums[i] = i + 1;
+      gutter.textContent = nums.join('\n');
+    };
     pane.append(editorContent); box.append(pane);
     textarea.addEventListener('scroll', syncEditorHighlights);
     new ResizeObserver(syncEditorHighlights).observe(textarea);
@@ -596,7 +621,7 @@
         savedDisplay = editorText(d, savedSource);
       }
       d.text = text === savedDisplay ? savedSource : text;
-      state.message = '';
+      updateGutter();
       updateTools();
       if (search.open && !search.applying) scheduleSearch(textarea.selectionStart, false);
       clearTimeout(timer);
@@ -608,6 +633,7 @@
         document.execCommand('insertText', false, '\t');
       }
     });
+    updateGutter();
     refreshPreview(true);
     return box;
   }
@@ -1179,6 +1205,8 @@
     overlay.style.width = textarea.clientWidth + 'px';
     overlay.scrollTop = textarea.scrollTop;
     overlay.scrollLeft = textarea.scrollLeft;
+    const gutter = document.querySelector('.editor-gutter');
+    if (gutter) gutter.scrollTop = textarea.scrollTop;
   }
 
   function highlightEditorSearch() {
@@ -1446,7 +1474,7 @@
   $('btn-revert').onclick = async () => {
     if (state.saving) return;
     const choice = await askChoice('放弃当前修改？', '恢复到上次保存时的内容。', ['放弃修改', '继续编辑', '取消']);
-    if (choice === 0) { state.doc.text = state.doc.savedText; state.message = ''; render(); }
+    if (choice === 0) { state.doc.text = state.doc.savedText; render(); }
   };
   document.addEventListener('keydown', (event) => {
     const command = event.metaKey || event.ctrlKey;

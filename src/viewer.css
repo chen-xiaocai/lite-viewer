@@ -140,7 +140,7 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
 .search-field input { width: 100%; min-width: 0; padding: 3px 6px; border: 0; outline: 0; background: transparent; color: var(--fg); font: 12px/22px var(--mono); }
 .search-field input::placeholder { color: var(--fg-soft); font-family: var(--sans); }
 #bar .search-option { min-height: 26px; height: 26px; padding: 1px 5px; font: 12px/20px var(--mono); border-radius: 4px; }
-.search-nav, .search-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.search-nav, .search-actions { display: flex; align-items: center; gap: 4px; }
 .search-count { min-width: 64px; text-align: center; color: var(--fg-soft); font: 11px var(--mono); white-space: nowrap; }
 .replace-row { margin-top: 6px; }
 .replace-indent { flex: 0 0 32px; }
@@ -171,6 +171,24 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
 }
 
 .notice { padding: 6px 16px; background: var(--warn-bg); color: var(--warn-fg); font-size: 13px; border-bottom: 1px solid var(--border); }
+
+/* ---------- 提示气泡 ---------- */
+.toast {
+  position: fixed; top: calc(var(--bar-height, 62px) + 12px); right: 12px; z-index: 250;
+  display: flex; align-items: center; gap: 10px; max-width: min(440px, calc(100vw - 24px));
+  padding: 9px 8px 9px 14px; background: var(--bg); color: var(--fg);
+  border: 1px solid var(--border); border-radius: 9px; box-shadow: 0 8px 28px #00000030;
+  font-size: 13px; line-height: 1.5;
+}
+.toast[hidden] { display: none; }
+#toast-text { min-width: 0; overflow-wrap: anywhere; }
+.toast-close {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px;
+  background: transparent; color: var(--fg-soft); cursor: pointer;
+}
+.toast-close:hover { background: var(--bg-soft); color: var(--fg); }
+.toast-close .icon { width: 14px; height: 14px; flex-basis: 14px; }
 
 /* ---------- 布局 ---------- */
 #layout { display: flex; align-items: flex-start; }
@@ -227,9 +245,16 @@ body.editing #toc { position: static; max-height: none; overscroll-behavior: con
 .editor-wrap.single .editor-pane { border-right: 0; }
 .editor-label { flex-shrink: 0; padding: 7px 12px; color: var(--fg-soft); background: var(--bg-soft); border-bottom: 1px solid var(--border); font: 12px/1.4 var(--sans); }
 .editor-content { display: flex; flex: 1; position: relative; min-height: 0; overflow: hidden; }
+.editor-gutter {
+  flex: 0 0 auto; margin: 0; padding: 12px 10px 24px 16px; text-align: right;
+  color: var(--fg-soft); opacity: 0.6; user-select: none; white-space: pre;
+  border-right: 1px solid var(--border); background: var(--bg-soft);
+  overflow: hidden; font: inherit;
+}
+.editor-scroll { flex: 1; display: flex; position: relative; min-width: 0; min-height: 0; overflow: hidden; }
 .editor-highlights { position: absolute; inset: 0; margin: 0; padding: 12px 16px 24px; overflow: hidden; font: inherit; tab-size: 4; white-space: pre; color: transparent; pointer-events: none; }
 .editor-highlights mark { color: transparent; background: var(--mark); border-radius: 2px; }
-.editor-highlights mark.current { background: color-mix(in srgb, var(--accent) 30%, transparent); outline: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); }
+.editor-highlights mark.current { background: color-mix(in srgb, var(--accent) 25%, transparent); outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 3px; }
 .editor-highlights mark.zero { display: inline-block; width: 2px; margin-right: -2px; height: 1em; vertical-align: text-bottom; }
 .editor-textarea {
   position: relative;

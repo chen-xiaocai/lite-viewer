@@ -73,7 +73,7 @@ def main():
             expect(editor).to_have_value(after_one)
             expect(page.locator('#search-count')).to_have_text('1 / 1')
             page.locator('#btn-save').click()
-            expect(page.locator('#notice')).to_contain_text('已保存')
+            expect(page.locator('#toast')).to_contain_text('已保存')
             assert source.read_text() == after_one
             print('PASS: toolbar menu, source highlighting, literal/case/regex search, navigation, invalid regex, capture replacement, undo and disk save')
 

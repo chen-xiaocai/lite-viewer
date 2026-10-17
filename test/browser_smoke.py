@@ -69,7 +69,7 @@ def main():
             expect(page.locator('.editor-preview strong')).to_have_text('加粗')
             expect(page.locator('#name')).to_contain_text('未保存')
             page.keyboard.press('Meta+s')
-            expect(page.locator('#notice')).to_contain_text('已保存')
+            expect(page.locator('#toast')).to_contain_text('已保存')
             assert markdown.read_bytes() == b'\xef\xbb\xbf' + '# 修改后\r\n\r\n正文 **加粗**\r\n'.encode()
             expect(page.locator('#name')).not_to_contain_text('未保存')
             print('PASS: Markdown split preview, Command+S, BOM and CRLF preserved')
@@ -84,7 +84,7 @@ def main():
             assert markdown.read_text() == '# 外部改动\n'
             page.locator('#btn-save').click()
             page.locator('#dialog-discard').click()
-            expect(page.locator('#notice')).to_contain_text('已保存')
+            expect(page.locator('#toast')).to_contain_text('已保存')
             assert markdown.read_text(encoding='utf-8-sig') == '# 本地改动\n'
             page.locator('textarea').fill('# 待丢弃\n')
             markdown.write_text('# 重新加载\n')
@@ -100,7 +100,7 @@ def main():
                 expect(page.locator('#name')).to_have_text('另存稿.md')
             page.locator('textarea').fill('# 新位置保存\n')
             page.locator('#btn-save').click()
-            expect(page.locator('#notice')).to_contain_text('已保存')
+            expect(page.locator('#toast')).to_contain_text('已保存')
             assert saved_copy.read_text() == '# 新位置保存\n'
             assert markdown.read_text() == '# 重新加载\n'
             print('PASS: Save As for existing path, subsequent Save uses new path')
@@ -117,7 +117,7 @@ def main():
             expect(page.locator('#btn-save')).to_be_enabled()
             page.locator('textarea').fill('# 第二次保存\n')
             page.locator('#btn-save').click()
-            expect(page.locator('#notice')).to_contain_text('已保存')
+            expect(page.locator('#toast')).to_contain_text('已保存')
             assert pathless_copy.read_text() == '# 第二次保存\n'
             print('PASS: pathless browser-open, Save As binds path, subsequent direct Save')
 
@@ -141,7 +141,7 @@ def main():
             invalid_copy = folder / 'invalid.json'
             with patch.object(bridge, 'choose_save_path', return_value=str(invalid_copy)):
                 click_tool(page, '#btn-save-as')
-                expect(page.locator('#notice')).to_contain_text('已保存')
+                expect(page.locator('#toast')).to_contain_text('已保存')
             assert invalid_copy.read_text() == '{ invalid JSON'
             print('PASS: invalid JSON can be edited and saved as original text')
 
@@ -162,7 +162,7 @@ def main():
                 page.locator('#btn-edit').click()
                 page.locator('textarea').fill('编辑内容\n下一行\n')
                 page.locator('#btn-save').click()
-                expect(page.locator('#notice')).to_contain_text('已保存')
+                expect(page.locator('#toast')).to_contain_text('已保存')
                 sep = {'LF': '\n', 'CRLF': '\r\n', 'CR': '\r'}[newline]
                 assert source.read_bytes() == bom + f'编辑内容{sep}下一行{sep}'.encode(codec), name
             print('PASS: JSONL/CSV/TSV/code/SVG/empty files, UTF-16 and GB18030')
@@ -212,7 +212,7 @@ def main():
             expect(standalone.locator('#btn-save')).to_be_enabled()
             standalone.locator('textarea').fill('standalone second\n')
             standalone.locator('#btn-save').click()
-            expect(standalone.locator('#notice')).to_contain_text('已保存')
+            expect(standalone.locator('#toast')).to_contain_text('已保存')
             assert bytes(standalone.evaluate('window.testSavedBytes')) == b'standalone second\n'
             print('PASS: standalone browser picker handle is reused for subsequent Save')
 
