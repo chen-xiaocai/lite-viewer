@@ -276,6 +276,34 @@
   };
 
   const state = { doc: null, mode: null, editing: false, saving: false, toc: store.get('toc', true), previewFirst: store.get('previewFirst', false) };
+
+  // ---------- 文档字号 ----------
+
+  // 只影响文档正文（源码、编辑器和各类预览），顶栏与目录等 UI 保持原尺寸。
+  const SCALE_MIN = 0.8;
+  const SCALE_MAX = 2;
+  const SCALE_STEP = 0.1;
+  let docScale = store.get('fontScale', 1);
+  if (!(docScale >= SCALE_MIN && docScale <= SCALE_MAX)) docScale = 1;
+  function applyFontScale() {
+    docScale = Math.round(Math.min(SCALE_MAX, Math.max(SCALE_MIN, docScale)) * 10) / 10;
+    const percent = Math.round(docScale * 100) + '%';
+    store.set('fontScale', docScale);
+    document.documentElement.style.setProperty('--doc-scale', String(docScale));
+    $('btn-font-dec').disabled = docScale <= SCALE_MIN;
+    $('btn-font-inc').disabled = docScale >= SCALE_MAX;
+    $('btn-font-dec').title = '缩小字号（当前 ' + percent + '）';
+    $('btn-font-inc').title = '放大字号（当前 ' + percent + '）';
+    // 视图自己决定是否需要重新测量折行；不重建 DOM，避免大文件卡顿。
+    window.dispatchEvent(new Event('lv-font-scale'));
+  }
+  $('btn-font-dec').onclick = () => { docScale -= SCALE_STEP; applyFontScale(); };
+  $('btn-font-inc').onclick = () => { docScale += SCALE_STEP; applyFontScale(); };
+  // 视图把重新测量逻辑挂在自身节点上；节点销毁时回调一起释放，不会留住旧文档。
+  window.addEventListener('lv-font-scale', () => {
+    document.querySelectorAll('.editor-textarea, pre.src').forEach((node) => node._lvFontChange?.());
+  });
+  applyFontScale();
   const embedded = $('lv-doc');
   const bridgeMetadata = $('lv-bridge');
   const bridge = {
@@ -398,6 +426,8 @@
     $('btn-open').disabled = state.saving;
     $('btn-find').hidden = d.text === undefined;
     $('btn-find').disabled = state.saving;
+    $('btn-font-dec').hidden = d.text === undefined;
+    $('btn-font-inc').hidden = d.text === undefined;
     $('btn-toc').setAttribute('aria-pressed', String(state.toc));
     const textarea = document.querySelector('.editor-textarea');
     if (textarea) textarea.readOnly = state.saving;
@@ -687,6 +717,13 @@
     const scheduleGutterSoon = () => {
       clearTimeout(gutterTimer);
       gutterTimer = setTimeout(runGutter, 120);
+    };
+    // 字号变化只重新测量行号列，不重建编辑器，保住光标、选区和撤销记录。
+    textarea._lvFontChange = () => {
+      gutterTextValue = null;
+      gutterBoxWidth = -1;
+      syncEditorHighlights();
+      runGutter();
     };
     pane.append(editorContent); box.append(pane);
     textarea.addEventListener('scroll', () => { syncEditorHighlights(); onPaneScroll('source', textarea); }, { passive: true });
@@ -1085,6 +1122,10 @@
     };
     observer = new ResizeObserver(schedule);
     observer.observe(pre);
+    pre._lvFontChange = () => {
+      lastWidth = -1;
+      schedule();
+    };
     schedule();
     return box;
   }
@@ -1098,10 +1139,37 @@
     return `<pre><code class="hljs${lang ? ' language-' + escapeHtml(lang) : ''}">${body}</code></pre>\n`;
   }
 
+  // 按源码顺序记录每个标题 token 的字符偏移；嵌套在引用 / 列表里的标题也算。
+  function headingSourceOffsets(tokens, source) {
+    const offsets = [];
+    const walk = (list, from, to) => {
+      let cursor = from;
+      for (const token of list) {
+        let start = source.indexOf(token.raw, cursor);
+        if (start < 0 || start >= to) start = cursor;
+        if (token.type === 'heading') offsets.push(start);
+        else if (token.type === 'blockquote') walk(token.tokens, start, start + token.raw.length);
+        else if (token.type === 'list') for (const item of token.items) walk(item.tokens, start, start + token.raw.length);
+        cursor = start + token.raw.length;
+      }
+    };
+    walk(tokens, 0, source.length);
+    return offsets;
+  }
+
+  let headingOffsets = [];
+  let headingSeq = 0;
+
   const markdown = new marked.Marked({
     gfm: true,
     renderer: {
       code({ text, lang }) { return highlightBlock(text, fenceLang(lang)); },
+      // 目录条目靠 data-source 找到源码位置，编辑模式下两边一起跳转。
+      heading({ tokens, depth }) {
+        const offset = headingOffsets[headingSeq++];
+        const attr = offset === undefined ? '' : ` data-source="${offset}"`;
+        return `<h${depth}${attr}>${this.parser.parseInline(tokens)}</h${depth}>\n`;
+      },
     },
   });
 
@@ -1110,12 +1178,17 @@
   function markdownView(d, msgs) {
     let src = d.text;
     let front = '';
+    let frontLength = 0;
     const fm = /^---\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(src);
     if (fm) {
       front = highlightBlock(fm[1], 'yaml').replace('<pre>', '<pre class="front-matter">');
-      src = src.slice(fm[0].length);
+      frontLength = fm[0].length;
+      src = src.slice(frontLength);
     }
-    const html = DOMPurify.sanitize(front + markdown.parse(src), { ALLOWED_URI_REGEXP: URI_OK, ADD_ATTR: ['target'] });
+    const tokens = markdown.lexer(src);
+    headingOffsets = headingSourceOffsets(tokens, src).map((offset) => offset + frontLength);
+    headingSeq = 0;
+    const html = DOMPurify.sanitize(front + markdown.parser(tokens), { ALLOWED_URI_REGEXP: URI_OK, ADD_ATTR: ['target'] });
     const root = el('article', 'md');
     root.innerHTML = html;
     fixLinks(root, d, msgs);
@@ -1191,6 +1264,19 @@
     toc.replaceChildren(...items.map((h) => {
       const a = el('a', 'l' + (Number(h.tagName[1]) - top + 1), h.textContent);
       a.href = '#' + encodeURIComponent(h.id);
+      if (state.editing) {
+        // 编辑模式同时滚动预览和源码；不改变光标或选区。
+        a.addEventListener('click', (event) => {
+          event.preventDefault();
+          const preview = document.querySelector('.editor-preview-content');
+          if (preview) {
+            const y = h.getBoundingClientRect().top - preview.getBoundingClientRect().top + preview.scrollTop - 8;
+            preview.scrollTop = Math.max(0, y);
+          }
+          const textarea = document.querySelector('.editor-textarea');
+          if (textarea && h.dataset.source !== undefined) scrollTextareaToOffset(textarea, Number(h.dataset.source));
+        });
+      }
       return a;
     }));
     toc.hidden = !state.toc;
@@ -1551,12 +1637,18 @@
     });
   }
 
+  // 匹配结果不变时只移动“当前项”，避免每次导航都重建上万个高亮节点。
+  const editorHighlightCache = { overlay: null, text: null, matches: null, marks: null, index: -1 };
+  const viewHighlightCache = { code: null, matches: null, rangeAt: null, ranges: null };
+
   function clearSearchHighlights() {
     document.querySelector('.editor-highlights')?.replaceChildren();
     if (window.CSS?.highlights) {
       CSS.highlights.delete('lv-search');
       CSS.highlights.delete('lv-search-current');
     }
+    Object.assign(editorHighlightCache, { overlay: null, text: null, matches: null, marks: null, index: -1 });
+    Object.assign(viewHighlightCache, { code: null, matches: null, rangeAt: null, ranges: null });
   }
 
   function syncEditorHighlights() {
@@ -1573,55 +1665,76 @@
   function highlightEditorSearch() {
     const overlay = document.querySelector('.editor-highlights');
     if (!overlay) return;
+    const cache = editorHighlightCache;
+    if (cache.overlay === overlay && cache.text === search.text && cache.matches === search.matches && cache.marks) {
+      if (cache.index !== search.index) {
+        cache.marks[cache.index]?.classList.remove('current');
+        cache.marks[search.index]?.classList.add('current');
+        cache.index = search.index;
+      }
+      syncEditorHighlights();
+      return;
+    }
     const fragment = document.createDocumentFragment();
-    const first = Math.max(0, search.index - 1000);
+    const marks = [];
     let offset = 0;
-    search.matches.slice(first, first + 2000).forEach(([start, end], i) => {
+    // 高亮全部匹配（匹配本身已限制在 10,000 处以内）；当前项另行描边。
+    search.matches.forEach(([start, end], i) => {
       fragment.append(document.createTextNode(search.text.slice(offset, start)));
-      const mark = el('mark', (first + i === search.index ? 'current' : '') + (start === end ? ' zero' : ''), search.text.slice(start, end));
+      const mark = el('mark', (i === search.index ? 'current' : '') + (start === end ? ' zero' : ''), search.text.slice(start, end));
+      marks.push(mark);
       fragment.append(mark);
       offset = end;
     });
     fragment.append(document.createTextNode(search.text.slice(offset) + '\n'));
     overlay.replaceChildren(fragment);
+    Object.assign(cache, { overlay, text: search.text, matches: search.matches, marks, index: search.index });
     syncEditorHighlights();
   }
 
   function highlightSearch() {
-    clearSearchHighlights();
-    if (state.editing || !search.matches.length) return;
+    if (state.editing || !search.matches.length) { clearSearchHighlights(); return; }
     const code = document.querySelector('#view pre.src code');
-    if (!code) return;
-    const nodes = [];
-    const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
-    let node, offset = 0;
-    while ((node = walker.nextNode())) {
-      nodes.push({ node, start: offset, end: offset + node.length });
-      offset += node.length;
-    }
-    if (!nodes.length) return;
-    const rangeAt = ([start, end]) => {
-      // 二分查找，避免每个匹配都遍历所有高亮节点。
-      const locate = (position) => {
-        let lo = 0, hi = nodes.length - 1;
-        while (lo < hi) {
-          const mid = (lo + hi) >> 1;
-          if (nodes[mid].end < position) lo = mid + 1;
-          else hi = mid;
-        }
-        return nodes[lo];
+    if (!code) { clearSearchHighlights(); return; }
+    const cache = viewHighlightCache;
+    if (cache.code !== code || cache.matches !== search.matches) {
+      clearSearchHighlights();
+      const nodes = [];
+      const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+      let node, offset = 0;
+      while ((node = walker.nextNode())) {
+        nodes.push({ node, start: offset, end: offset + node.length });
+        offset += node.length;
+      }
+      if (!nodes.length) return;
+      const rangeAt = ([start, end]) => {
+        // 二分查找，避免每个匹配都遍历所有高亮节点。
+        const locate = (position) => {
+          let lo = 0, hi = nodes.length - 1;
+          while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (nodes[mid].end < position) lo = mid + 1;
+            else hi = mid;
+          }
+          return nodes[lo];
+        };
+        const a = locate(start), b = locate(end);
+        const range = document.createRange();
+        range.setStart(a.node, start - a.start);
+        range.setEnd(b.node, end - b.start);
+        return range;
       };
-      const a = locate(start), b = locate(end);
-      const range = document.createRange();
-      range.setStart(a.node, start - a.start);
-      range.setEnd(b.node, end - b.start);
-      return range;
-    };
-    const current = rangeAt(search.matches[search.index]);
+      cache.code = code;
+      cache.matches = search.matches;
+      cache.rangeAt = rangeAt;
+      if (window.CSS?.highlights && window.Highlight) {
+        // 一次绘制全部匹配；当前项使用独立高亮以便区分。
+        cache.ranges = search.matches.map(rangeAt);
+        CSS.highlights.set('lv-search', new Highlight(...cache.ranges));
+      }
+    }
+    const current = cache.rangeAt(search.matches[search.index]);
     if (window.CSS?.highlights && window.Highlight) {
-      // 只绘制当前位置附近的匹配；完整计数、导航与全部替换不受影响。
-      const first = Math.max(0, search.index - 1000);
-      CSS.highlights.set('lv-search', new Highlight(...search.matches.slice(first, first + 2000).map(rangeAt)));
       CSS.highlights.set('lv-search-current', new Highlight(current));
     } else {
       const selection = window.getSelection();
@@ -1635,6 +1748,28 @@
     if (rect.left < pre.getBoundingClientRect().left || rect.right > innerWidth) pre.scrollLeft += rect.left - pre.getBoundingClientRect().left - 32;
   }
 
+  // 用与文本框相同的字体、宽度和换行规则测量字符位置；软换行下只有真实布局才准确。
+  function scrollTextareaToOffset(textarea, offset) {
+    const style = getComputedStyle(textarea);
+    const mirror = el('div');
+    Object.assign(mirror.style, {
+      position: 'fixed', visibility: 'hidden', pointerEvents: 'none', top: '0', left: '0',
+      width: textarea.clientWidth + 'px', font: style.font, lineHeight: style.lineHeight,
+      padding: style.padding, tabSize: style.tabSize, boxSizing: 'border-box',
+      whiteSpace: 'pre-wrap', overflowWrap: style.overflowWrap, wordBreak: style.wordBreak,
+    });
+    mirror.textContent = textarea.value.slice(0, offset);
+    const marker = el('span', '', '​');
+    mirror.append(marker);
+    document.body.append(mirror);
+    const y = marker.offsetTop, x = marker.offsetLeft;
+    mirror.remove();
+    const lineHeight = parseFloat(style.lineHeight);
+    if (y < textarea.scrollTop || y + lineHeight > textarea.scrollTop + textarea.clientHeight) textarea.scrollTop = Math.max(0, y - textarea.clientHeight / 3);
+    if (x < textarea.scrollLeft || x > textarea.scrollLeft + textarea.clientWidth - 32) textarea.scrollLeft = Math.max(0, x - textarea.clientWidth / 3);
+    syncEditorHighlights();
+  }
+
   function revealSearchMatch(focus = false) {
     const match = search.matches[search.index];
     if (!match) return;
@@ -1644,23 +1779,7 @@
       textarea.focus({ preventScroll: true });
       textarea.setSelectionRange(...match);
       // Chrome 的原生查找会滚动到选区；用相同字体的镜像测量软换行位置。
-      const mirror = el('div');
-      const style = getComputedStyle(textarea);
-      Object.assign(mirror.style, {
-        position: 'fixed', visibility: 'hidden', pointerEvents: 'none', top: '0', left: '0',
-        width: textarea.clientWidth + 'px', font: style.font, lineHeight: style.lineHeight,
-        padding: style.padding, tabSize: style.tabSize, boxSizing: 'border-box',
-        whiteSpace: 'pre-wrap', overflowWrap: style.overflowWrap, wordBreak: style.wordBreak,
-      });
-      mirror.textContent = textarea.value.slice(0, match[0]);
-      const marker = el('span', '', '\u200b');
-      mirror.append(marker);
-      document.body.append(mirror);
-      const y = marker.offsetTop, x = marker.offsetLeft;
-      const lineHeight = parseFloat(style.lineHeight);
-      if (y < textarea.scrollTop || y + lineHeight > textarea.scrollTop + textarea.clientHeight) textarea.scrollTop = Math.max(0, y - textarea.clientHeight / 3);
-      if (x < textarea.scrollLeft || x > textarea.scrollLeft + textarea.clientWidth - 32) textarea.scrollLeft = Math.max(0, x - textarea.clientWidth / 3);
-      mirror.remove();
+      scrollTextareaToOffset(textarea, match[0]);
       highlightEditorSearch();
       if (!focus && active?.isConnected) active.focus({ preventScroll: true });
     } else highlightSearch();

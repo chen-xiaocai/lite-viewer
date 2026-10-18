@@ -66,13 +66,14 @@ def main():
                     page.locator('#btn-swap').click()
                 for key, selector in [('source', 'textarea'), ('preview', '.editor-preview-content'), ('toc', '#toc')]:
                     wheel_pane(page, key, selector)
-                # Directory links move the preview while leaving source and page still.
+                # Directory links move both preview and source to the same heading.
                 page.locator('textarea').evaluate('(node) => { node.scrollTop = 123; }')
                 page.locator('#toc a').nth(80).click()
-                assert positions(page)['source'] == 123
-                assert positions(page)['preview'] > 0
-                assert positions(page)['window'] == 0
-            print('PASS: directory, source and rendered Markdown scroll independently in both left/right layouts; boundary wheels stay contained; directory links scroll preview only')
+                after = positions(page)
+                assert after['source'] != 123 and after['source'] > 0, after
+                assert after['preview'] > 0, after
+                assert after['window'] == 0, after
+            print('PASS: directory, source and rendered Markdown scroll independently in both left/right layouts; boundary wheels stay contained; directory links scroll both panes')
 
             page.set_viewport_size({'width': 800, 'height': 900})
             expect(page.locator('#toc')).to_be_hidden()

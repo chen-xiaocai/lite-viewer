@@ -121,6 +121,8 @@ def main():
             page.keyboard.press('Control+h')
             find.fill('apple')
             expect(page.locator('#search-count')).to_have_text('1 / 3')
+            # 只读视图同样高亮全部匹配，而不是只画当前项。
+            assert page.evaluate("() => CSS.highlights.get('lv-search').size") == 3
             expect(page.locator('#btn-replace-all')).to_be_disabled()
             expect(page.locator('#search-status')).to_contain_text('只读')
             page.keyboard.press('Escape')
@@ -168,7 +170,9 @@ def main():
             editor.fill('a' * 10050 + '!')
             find.fill('a')
             expect(page.locator('#search-count')).to_have_text('1 / 10000+')
-            print('PASS: match count is capped at 10,000 and marked with +')
+            # 所有保留的匹配（而不只是当前项附近）都必须直接高亮。
+            expect(page.locator('.editor-highlights mark')).to_have_count(10000)
+            print('PASS: match count is capped at 10,000 and every match is highlighted')
             assert not errors, errors
             print('PASS: read-only search, file switching, caret preservation, empty replacement undo, regex timeout and recovery; no uncaught page errors')
             browser.close()
