@@ -178,6 +178,19 @@ def main():
             page.locator('#btn-save').click()
             expect(page.locator('#toast')).to_contain_text('已保存')
             page.wait_for_function('document.querySelector(".editor-preview img").naturalWidth === 30')
+
+            # 大 JSON 的初始自动展开受全局节点预算限制；手动“显示更多”不受限。
+            large = folder / 'large.json'
+            large.write_text(json.dumps([{**{f'k{j}': j for j in range(50)}, 'id': i} for i in range(600)]))
+            page.goto(make_page(folder, server, large))
+            page.wait_for_function("document.querySelector('.json details')")
+            initial = page.locator('.json .row, .json details').count()
+            assert 1000 < initial < 4000, initial
+            page.locator('.json .more', has_text='600').click()
+            page.wait_for_timeout(150)
+            assert page.locator('.json .row, .json details').count() > initial + 50
+            print('PASS: large JSON initial expansion is bounded by the node budget; manual expansion still works')
+
             assert not errors, errors
             print('PASS: JSON/JSONL/CSV/TSV/code/config/text/SVG live previews, parse error recovery and preview after saving; no page errors')
             browser.close()

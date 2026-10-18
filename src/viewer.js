@@ -1,10 +1,17 @@
 (() => {
   'use strict';
 
-  const HIGHLIGHT_LIMIT = 512 * 1024;
+  const HIGHLIGHT_LIMIT = 128 * 1024;
   const DROP_LIMIT = 64 * 1024 * 1024;
   const PAGE = 500;
   const TABLE_PAGE = 1000;
+  const JSON_NODE_BUDGET = 1500;
+  const WRAP_FAST_PATH = true;
+  const PREVIEW_DELAYS = [[256 * 1024, 250], [1024 * 1024, 600], [4 * 1024 * 1024, 1200]];
+  const previewDelay = (n) => {
+    for (const [size, delay] of PREVIEW_DELAYS) if (n <= size) return delay;
+    return 1500;
+  };
 
   const $ = (id) => document.getElementById(id);
   const el = (tag, cls, text) => {
@@ -96,7 +103,7 @@
   // ---------- 字节与编码 ----------
 
   function b64bytes(s) {
-    s = s.replace(/\s+/g, '');
+    if (/\s/.test(s)) s = s.replace(/\s+/g, '');
     if (Uint8Array.fromBase64) return Uint8Array.fromBase64(s);
     const bin = atob(s);
     const out = new Uint8Array(bin.length);
@@ -135,9 +142,10 @@
   }
 
   const fileUrl = (p) => 'file://' + p.split('/').map(encodeURIComponent).join('/');
-  const normalizeText = (text) => text.replace(/\r\n|\r/g, '\n');
+  const normalizeText = (text) => text.indexOf('\r') < 0 ? text : text.replace(/\r\n|\r/g, '\n');
 
   function newlineInfo(text) {
+    if (text.indexOf('\r') < 0) return { newline: 'LF', mixedNewlines: false };
     const counts = { LF: 0, CRLF: 0, CR: 0 };
     for (const match of text.matchAll(/\r\n|\r|\n/g)) {
       counts[match[0] === '\r\n' ? 'CRLF' : match[0] === '\r' ? 'CR' : 'LF']++;
@@ -219,7 +227,7 @@
     if (!node) return null;
     const path = new TextDecoder().decode(b64bytes(node.dataset.path));
     const body = node.textContent;
-    return makeDoc({
+    const doc = makeDoc({
       name: basename(path),
       path,
       size: Number(node.dataset.size),
@@ -233,6 +241,10 @@
         ...(node.dataset.sha256 ? { sha256: node.dataset.sha256 } : {}),
       } : null,
     });
+    // 嵌入的 base64 文本在解码后不再需要；清空并移除，释放整份副本。
+    node.textContent = '';
+    node.remove();
+    return doc;
   }
 
   async function openFile(file) {
@@ -249,9 +261,10 @@
       truncated: file.size > DROP_LIMIT,
       limit: DROP_LIMIT,
     });
+    resetLineCountCache();
     state.mode = null;
     state.editing = false;
-    render();
+    render(false);
     window.scrollTo(0, 0);
   }
 
@@ -298,11 +311,20 @@
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
   }
 
+  let lineCountText = null;
+  let lineCountValue = 0;
+  function resetLineCountCache() {
+    lineCountText = null;
+    lineCountValue = 0;
+  }
   function lineCount(text) {
     if (!text) return 0;
+    if (text === lineCountText) return lineCountValue;
     let n = 1;
     for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) n++;
-    return text.endsWith('\n') ? n - 1 : n;
+    lineCountText = text;
+    lineCountValue = text.endsWith('\n') ? n - 1 : n;
+    return lineCountValue;
   }
 
   function setMeta(extra) {
@@ -347,7 +369,7 @@
     return msgs;
   }
 
-  function updateTools() {
+  function updateTools(withMeta = true) {
     const d = state.doc;
     const canEdit = editable(d);
     const changed = dirty();
@@ -380,7 +402,13 @@
     const textarea = document.querySelector('.editor-textarea');
     if (textarea) textarea.readOnly = state.saving;
     updateSearchTools();
-    setMeta();
+    if (withMeta) setMeta();
+  }
+
+  let metaTimer = 0;
+  function scheduleMeta(delay = 150) {
+    clearTimeout(metaTimer);
+    metaTimer = setTimeout(() => { if (state.doc) setMeta(); }, delay);
   }
 
   // 保存桥接使用 base64 UTF-8 传输，实际磁盘编码由服务转换。
@@ -402,6 +430,35 @@
       throw error;
     }
     return result;
+  }
+
+  // /read 优先走二进制响应，避免全文 base64 与 JSON 副本；旧桥接自动回退 JSON。
+  async function bridgeRead(path) {
+    let response;
+    try {
+      response = await fetch(bridge.url + '/read', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-LiteViewer-Token': bridge.token },
+        body: JSON.stringify({ path, binary: true }),
+      });
+    } catch (cause) {
+      throw new Error('本机保存服务无法连接，请重新从 Lite Viewer 打开文件。', { cause });
+    }
+    const type = response.headers.get('Content-Type') || '';
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      const error = new Error(result.error || '读取失败');
+      error.code = result.code;
+      throw error;
+    }
+    if (type.includes('application/json')) {
+      const result = await response.json();
+      return { bytes: b64bytes(result.content), state: result.state };
+    }
+    const encoded = response.headers.get('X-LiteViewer-State');
+    if (!encoded) throw new Error('保存服务返回了无效的读取响应');
+    const state = JSON.parse(new TextDecoder().decode(b64bytes(encoded)));
+    return { bytes: new Uint8Array(await response.arrayBuffer()), state };
   }
 
   function askChoice(title, text, choices) {
@@ -435,8 +492,8 @@
     const d = state.doc;
     let bytes, mtime, expected;
     if (bridge.url && d.path) {
-      const result = await bridgeRequest('/read', { path: d.path });
-      bytes = b64bytes(result.content);
+      const result = await bridgeRead(d.path);
+      bytes = result.bytes;
       expected = result.state;
       mtime = Number(expected.mtime_ns) / 1e6;
     } else if (d.handle) {
@@ -447,8 +504,11 @@
     const fresh = makeDoc({ name: d.name, path: d.path, size: bytes.length, mtime, bytes, expected, limit: DROP_LIMIT });
     fresh.handle = d.handle;
     state.doc = fresh;
+    resetLineCountCache();
     if (!editable(fresh)) state.editing = false;
     toast('已重新加载磁盘上的文件。');
+    // 重新加载沿用当前阅读位置，而不是回到顶部。
+    renderedDoc = fresh;
     render();
   }
 
@@ -486,6 +546,7 @@
           path: d.path, name: d.name, content: text === d.savedText && d.savedBytes ? '' : utf8Base64(text), encoding: d.encoding,
           newline: d.newline, expected: d.expected, force,
           original: text === d.savedText && d.savedBytes ? bytesBase64(d.savedBytes) : undefined,
+          echo: d.encoding === 'GB18030',
         });
         d.path = result.path;
         d.name = basename(d.path);
@@ -494,7 +555,7 @@
         d.expected = result.state;
         d.size = Number(result.state.size);
         d.mtime = Number(result.state.mtime_ns) / 1e6;
-        d.savedBytes = b64bytes(result.content);
+        d.savedBytes = result.content !== undefined ? b64bytes(result.content) : browserBytes(d);
       } else {
         const bytes = browserBytes(d);
         if (saveAs && window.showSaveFilePicker) {
@@ -556,6 +617,9 @@
   function refreshEditorPreview(d = state.doc, preview = document.querySelector('.editor-preview-content')) {
     if (state.doc !== d) return;
     const msgs = documentNotices();
+    const previewScroll = preview ? snapshotNode(preview) : null;
+    const toc = $('toc');
+    const tocScroll = snapshotNode(toc);
     if (preview) {
       const mode = state.mode;
       try { preview.replaceChildren(RENDER[d.kind](d, msgs, mode)); }
@@ -563,7 +627,9 @@
         console.error(error);
         preview.replaceChildren(el('div', 'empty', '预览失败：' + error.message));
       }
+      if (previewScroll) setNodeScroll(preview, previewScroll.ratio);
     }
+    setNodeScroll(toc, tocScroll.ratio);
     notice(msgs);
   }
 
@@ -589,23 +655,41 @@
     editorContent.append(gutter, scroll);
     let gutterLines = '';
     let gutterFrame = 0;
+    let gutterTimer = 0;
+    let gutterTextValue = null;
+    let gutterBoxWidth = -1;
+    let gutterLineCount = -1;
     const updateGutter = () => {
-      const lines = textarea.value.split('\n');
+      if (!textarea.isConnected) return;
+      const value = textarea.value;
+      const boxWidth = textarea.clientWidth;
+      if (value === gutterTextValue && boxWidth === gutterBoxWidth) return;
+      gutterTextValue = value;
+      gutterBoxWidth = boxWidth;
       const cs = getComputedStyle(textarea);
-      const width = textarea.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-      const text = gutterText(wrapRowCounts(lines, width, wrapStyle(textarea)));
+      const width = boxWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      const lines = value.split('\n');
+      const text = gutterText(wrapRowCounts(lines, width, wrapStyle(textarea, cs)));
       if (text !== gutterLines) {
         gutterLines = text;
         gutter.textContent = text;
       }
-      fitGutter(gutter, lines.length);
+      if (lines.length !== gutterLineCount) {
+        gutterLineCount = lines.length;
+        fitGutter(gutter, lines.length);
+      }
     };
-    const scheduleGutter = () => {
+    const runGutter = () => {
       cancelAnimationFrame(gutterFrame);
       gutterFrame = requestAnimationFrame(updateGutter);
     };
+    const scheduleGutter = () => { clearTimeout(gutterTimer); runGutter(); };
+    const scheduleGutterSoon = () => {
+      clearTimeout(gutterTimer);
+      gutterTimer = setTimeout(runGutter, 120);
+    };
     pane.append(editorContent); box.append(pane);
-    textarea.addEventListener('scroll', syncEditorHighlights);
+    textarea.addEventListener('scroll', () => { syncEditorHighlights(); onPaneScroll('source', textarea); }, { passive: true });
     new ResizeObserver(() => { syncEditorHighlights(); scheduleGutter(); }).observe(textarea);
     let timer;
     let preview = null;
@@ -613,11 +697,15 @@
       const previewPane = el('div', 'editor-preview');
       previewPane.append(el('div', 'editor-label', d.kind === 'text' ? '预览 · 代码' : '预览'));
       preview = el('div', 'editor-preview-content');
+      preview.addEventListener('scroll', () => onPaneScroll('preview', preview), { passive: true });
       previewPane.append(preview);
       box.append(previewPane);
     }
+    let previewedText = null;
     const refreshPreview = (initial = false) => {
       if (state.doc !== d || (!initial && (!state.editing || !box.isConnected))) return;
+      if (!initial && d.text === previewedText) return;
+      previewedText = d.text;
       refreshEditorPreview(d, preview);
     };
     textarea.addEventListener('input', () => {
@@ -628,11 +716,12 @@
         savedDisplay = editorText(d, savedSource);
       }
       d.text = text === savedDisplay ? savedSource : text;
-      scheduleGutter();
-      updateTools();
+      scheduleGutterSoon();
+      updateTools(false);
+      scheduleMeta();
       if (search.open && !search.applying) scheduleSearch(textarea.selectionStart, false);
       clearTimeout(timer);
-      timer = setTimeout(() => refreshPreview(), 250);
+      timer = setTimeout(() => refreshPreview(), previewDelay(d.text.length));
     });
     textarea.addEventListener('keydown', (event) => {
       if (event.key === 'Tab') {
@@ -640,16 +729,133 @@
         document.execCommand('insertText', false, '\t');
       }
     });
-    updateGutter();
     scheduleGutter();
     refreshPreview(true);
     return box;
   }
 
+  // ---------- 滚动一致性 ----------
+
+  // 预览态滚的是 window，编辑态滚的是 textarea / 分栏预览；切换时按比例交接。
+  const scrollMemory = {
+    lastPane: 'preview',
+    window: { top: 0, ratio: 0 },
+    source: { top: 0, ratio: 0 },
+    preview: { top: 0, ratio: 0 },
+    toc: { top: 0, ratio: 0 },
+  };
+  let renderedDoc = null;
+  let scrollEpoch = 0;
+  const scrollExpected = new WeakMap();
+
+  const scrollRange = (node) => Math.max(0, node.scrollHeight - node.clientHeight);
+
+  function snapshotNode(node) {
+    if (!node || !node.isConnected) return { top: 0, ratio: 0 };
+    const range = scrollRange(node);
+    return { top: node.scrollTop, ratio: range > 0 ? node.scrollTop / range : 0 };
+  }
+
+  function snapshotWindow() {
+    const root = document.scrollingElement;
+    if (!root) return { top: 0, ratio: 0 };
+    const range = Math.max(0, root.scrollHeight - window.innerHeight);
+    return { top: root.scrollTop, ratio: range > 0 ? root.scrollTop / range : 0 };
+  }
+
+  function setNodeScroll(node, ratio) {
+    if (!node || !node.isConnected) return;
+    const range = scrollRange(node);
+    node.scrollTop = Math.max(0, Math.min(range, (ratio || 0) * range));
+    scrollExpected.set(node, node.scrollTop);
+  }
+
+  function setWindowScroll(ratio) {
+    const root = document.scrollingElement;
+    if (!root) return;
+    const range = Math.max(0, root.scrollHeight - window.innerHeight);
+    window.scrollTo(0, Math.max(0, Math.min(range, (ratio || 0) * range)));
+    scrollExpected.set(root, root.scrollTop);
+  }
+
+  function resetScrollMemory() {
+    scrollMemory.lastPane = 'preview';
+    for (const key of ['window', 'source', 'preview', 'toc']) scrollMemory[key] = { top: 0, ratio: 0 };
+    scrollEpoch++;
+  }
+
+  function captureScroll(wasEditing) {
+    if (wasEditing) {
+      scrollMemory.source = snapshotNode(document.querySelector('.editor-textarea'));
+      scrollMemory.preview = snapshotNode(document.querySelector('.editor-preview-content'));
+    } else {
+      scrollMemory.window = snapshotWindow();
+    }
+    scrollMemory.toc = snapshotNode($('toc'));
+    return {
+      lastPane: scrollMemory.lastPane,
+      hasPreview: !!document.querySelector('.editor-preview-content'),
+      window: scrollMemory.window,
+      source: scrollMemory.source,
+      preview: scrollMemory.preview,
+      toc: scrollMemory.toc,
+    };
+  }
+
+  function applyHandoff(wasEditing, handoff) {
+    if (!handoff) return;
+    if (state.editing) {
+      const source = document.querySelector('.editor-textarea');
+      const preview = document.querySelector('.editor-preview-content');
+      if (!wasEditing) {
+        setNodeScroll(source, handoff.window.ratio);
+        setNodeScroll(preview, handoff.window.ratio);
+        scrollMemory.lastPane = preview ? 'preview' : 'source';
+      } else {
+        setNodeScroll(source, handoff.source.ratio);
+        setNodeScroll(preview, handoff.preview.ratio);
+      }
+      syncEditorHighlights();
+      setNodeScroll($('toc'), handoff.toc.ratio);
+    } else {
+      const pane = wasEditing
+        ? (handoff.lastPane === 'preview' && handoff.hasPreview ? handoff.preview : handoff.source)
+        : handoff.window;
+      setWindowScroll(pane.ratio);
+      setNodeScroll($('toc'), handoff.toc.ratio);
+    }
+  }
+
+  function onPaneScroll(key, node) {
+    const expected = scrollExpected.get(node);
+    scrollExpected.delete(node);
+    if (expected !== undefined && Math.abs(node.scrollTop - expected) <= 1) return;
+    const range = scrollRange(node);
+    scrollMemory[key] = { top: node.scrollTop, ratio: range > 0 ? node.scrollTop / range : 0 };
+    scrollMemory.lastPane = key;
+    scrollEpoch++;
+  }
+
+  window.addEventListener('scroll', () => {
+    if (document.body.classList.contains('editing')) return;
+    const root = document.scrollingElement;
+    if (!root) return;
+    const expected = scrollExpected.get(root);
+    scrollExpected.delete(root);
+    if (expected !== undefined && Math.abs(root.scrollTop - expected) <= 1) return;
+    const range = Math.max(0, root.scrollHeight - window.innerHeight);
+    scrollMemory.window = { top: root.scrollTop, ratio: range > 0 ? root.scrollTop / range : 0 };
+    scrollEpoch++;
+  }, { passive: true });
+
   // ---------- 渲染入口 ----------
 
-  function render() {
+  function render(preserveScroll = true) {
     const d = state.doc;
+    const wasEditing = document.body.classList.contains('editing');
+    const sameDoc = state.doc === renderedDoc;
+    const handoff = preserveScroll && sameDoc ? captureScroll(wasEditing) : null;
+    if (!sameDoc || !preserveScroll) resetScrollMemory();
     document.body.classList.toggle('editing', state.editing);
     updateTools();
 
@@ -685,7 +891,6 @@
     toc.hidden = true;
     toc.replaceChildren();
     $('btn-toc').hidden = true;
-    setMeta();
 
     let content;
     try {
@@ -697,6 +902,17 @@
     }
     view.replaceChildren(content);
     if (!state.editing) notice(msgs);
+    applyHandoff(wasEditing, handoff);
+    renderedDoc = state.doc;
+    if (handoff) {
+      const epoch = scrollEpoch;
+      const doc = state.doc;
+      const editing = state.editing;
+      requestAnimationFrame(() => {
+        if (scrollEpoch !== epoch || state.doc !== doc || state.editing !== editing) return;
+        applyHandoff(wasEditing, handoff);
+      });
+    }
     if (search.open) {
       if (d.text === undefined) closeSearch(false);
       else if (!search.applying) runSearch();
@@ -715,7 +931,7 @@
       }
       if (mode === 'pretty') return sourceView(JSON.stringify(value, null, 2), 'json');
       const root = el('div', 'json');
-      root.append(jsonNode(undefined, value, 0));
+      root.append(jsonNode(undefined, value, 0, undefined, { left: JSON_NODE_BUDGET }));
       return root;
     },
     jsonl(d, msgs) { return jsonlView(d, msgs); },
@@ -748,8 +964,7 @@
   const measureCanvas = document.createElement('canvas');
   const measureCtx = measureCanvas.getContext('2d');
 
-  function wrapStyle(node) {
-    const cs = getComputedStyle(node);
+  function wrapStyle(node, cs = getComputedStyle(node)) {
     const fontSize = parseFloat(cs.fontSize) || 13;
     return {
       font: cs.font,
@@ -774,12 +989,27 @@
   function wrapRowCounts(texts, width, style) {
     const counts = new Array(texts.length).fill(1);
     if (!texts.length || !(width > 0)) return counts;
-    try { measureCtx.font = style.canvasFont; } catch (_) { /* 字体简写无法解析时逐个测量 */ }
+    let fontReady = false;
+    try { measureCtx.font = style.canvasFont; fontReady = true; } catch (_) { /* 字体简写无法解析时逐个测量 */ }
     const tabSize = parseFloat(style.tabSize) || 4;
+    // 预筛只对纯 ASCII 行生效：等宽字体下单个码点的 advance 不会超过采样字符，
+    // 且确实存在比 '漢'/'😀' 更宽的 fallback 字形（如 U+2E3B、U+FDFD），
+    // 非 ASCII 行一律精确测量，避免漏掉续行标记。
+    let maxChar = Infinity;
+    if (WRAP_FAST_PATH && fontReady) {
+      try {
+        maxChar = Math.max(...['M', 'W', '@', '%', '&', '😀'].map((c) => measureCtx.measureText(c).width));
+        if (!(maxChar > 0) || maxChar === Infinity) maxChar = Infinity;
+      } catch (_) { maxChar = Infinity; }
+    }
+    const sureFits = maxChar === Infinity ? 0 : Math.floor(width * 0.90 / maxChar);
     const candidates = [];
     for (let i = 0; i < texts.length; i++) {
+      const line = texts[i];
+      const tab = line.indexOf('\t') >= 0;
+      if (!tab && sureFits && line.length <= sureFits && !/[^\x00-\x7F]/.test(line)) continue;
       let w;
-      try { w = measureCtx.measureText(expandTabs(texts[i], tabSize)).width; }
+      try { w = measureCtx.measureText(tab ? expandTabs(line, tabSize) : line).width; }
       catch (_) { w = Infinity; }
       // 画布与布局的度量可能略有差异，接近容器宽度时改用真实布局测量。
       if (w > width * 0.95) candidates.push(i);
@@ -864,7 +1094,7 @@
   const escapeHtml = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   function highlightBlock(text, lang) {
-    const body = lang ? hljs.highlight(text, { language: lang, ignoreIllegals: true }).value : escapeHtml(text);
+    const body = lang && text.length <= HIGHLIGHT_LIMIT ? hljs.highlight(text, { language: lang, ignoreIllegals: true }).value : escapeHtml(text);
     return `<pre><code class="hljs${lang ? ' language-' + escapeHtml(lang) : ''}">${body}</code></pre>\n`;
   }
 
@@ -1015,25 +1245,30 @@
     return typeof key === 'number' ? el('span', 'c', key + ': ') : el('span', 'k', key + ': ');
   }
 
-  // 一次只渲染 PAGE 个子节点，其余用“显示更多”按需追加
-  function pagedAppend(container, total, makeItem, unit) {
+  // 一次只渲染 PAGE 个子节点，其余用“显示更多”按需追加。
+  // budget 只限制初始自动展开，用户手动展开不受限制。
+  function pagedAppend(container, total, makeItem, unit, budget = null) {
     let shown = 0;
     const more = el('button', 'more');
     more.type = 'button';
-    const step = () => {
-      const end = Math.min(total, shown + PAGE);
-      const frag = document.createDocumentFragment();
-      for (; shown < end; shown++) frag.append(makeItem(shown));
-      more.before(frag);
+    const step = (limited = true) => {
+      let end = Math.min(total, shown + PAGE);
+      if (limited && budget) end = Math.min(end, shown + Math.max(0, budget.left));
+      if (end > shown) {
+        const frag = document.createDocumentFragment();
+        for (; shown < end; shown++) frag.append(makeItem(shown));
+        more.before(frag);
+      }
       if (shown >= total) more.remove();
       else more.textContent = `显示更多（已显示 ${shown.toLocaleString()} / ${total.toLocaleString()} ${unit}）`;
     };
-    more.onclick = step;
+    more.onclick = () => step(false);
     container.append(more);
     step();
   }
 
-  function jsonNode(key, value, depth, label) {
+  function jsonNode(key, value, depth, label, budget = null) {
+    if (budget) budget.left--;
     if (value === null || typeof value !== 'object' || isRaw(value)) {
       const row = el('div', 'row');
       if (label) row.append(label);
@@ -1058,13 +1293,18 @@
     s.append(el('span', 'c', arr ? `[${len} 项]` : `{${len} 个键}`));
     s.append(el('span', 'pv', ' ' + previewOf(value, 120)));
     d.append(s);
-    const fill = () => {
+    const fill = (limited = true) => {
       if (d.dataset.filled) return;
       d.dataset.filled = '1';
-      pagedAppend(d, len, (i) => (arr ? jsonNode(i, value[i], depth + 1) : jsonNode(keys[i], value[keys[i]], depth + 1)), arr ? '项' : '个键');
+      pagedAppend(
+        d, len,
+        (i) => (arr ? jsonNode(i, value[i], depth + 1, undefined, budget) : jsonNode(keys[i], value[keys[i]], depth + 1, undefined, budget)),
+        arr ? '项' : '个键',
+        limited ? budget : null,
+      );
     };
-    d.addEventListener('toggle', () => { if (d.open) fill(); });
-    if (depth < 2) { d.open = true; fill(); }
+    d.addEventListener('toggle', () => { if (d.open) fill(false); });
+    if (depth < 2 && (!budget || budget.left > 0)) { d.open = true; fill(true); }
     return d;
   }
 
@@ -1217,7 +1457,7 @@
   const search = {
     open: false, replacing: false, regex: false, matchCase: false,
     matches: [], index: -1, text: '', pending: false, applying: false,
-    worker: null, timer: null, timeout: null, feedback: '',
+    truncated: false, worker: null, timer: null, timeout: null, feedback: '',
   };
 
   // 在 Worker 中执行用户正则；超时可终止，避免复杂表达式阻塞页面。
@@ -1232,11 +1472,14 @@
         } else if (action === 'replaceAll') {
           self.postMessage({ text: text.replace(new RegExp(pattern, flags), replacement) });
         } else {
+          const LIMIT = 10000;
           const matches = [];
+          let truncated = false;
           for (const match of text.matchAll(new RegExp(pattern, flags))) {
+            if (matches.length >= LIMIT) { truncated = true; break; }
             matches.push([match.index, match.index + match[0].length]);
           }
-          self.postMessage({ matches });
+          self.postMessage({ matches, truncated });
         }
       } catch (error) { self.postMessage({ error: error.message }); }
     };
@@ -1264,7 +1507,9 @@
     $('btn-replace').disabled = !available || !editable(state.doc) || state.saving;
     $('btn-replace-all').disabled = $('btn-replace').disabled;
     $('replace-input').disabled = !editable(state.doc) || state.saving;
-    $('search-count').textContent = search.pending ? '查找中' : (search.matches.length ? `${search.index + 1} / ${search.matches.length}` : ($('find-input').value ? '无匹配' : ''));
+    $('search-count').textContent = search.pending ? '查找中' : (search.matches.length
+      ? `${search.index + 1} / ${search.matches.length}${search.truncated ? '+' : ''}`
+      : ($('find-input').value ? '无匹配' : ''));
     $('btn-find').setAttribute('aria-expanded', String(search.open));
     $('btn-find').classList.toggle('on', search.open);
   }
@@ -1427,11 +1672,13 @@
     clearSearchHighlights();
     search.matches = [];
     search.index = -1;
+    search.truncated = false;
     search.text = document.querySelector('.editor-textarea')?.value ?? state.doc?.text ?? '';
     searchStatus();
     if (!search.open || !$('find-input').value) { updateSearchTools(); return; }
-    searchRequest('find', ({ matches }) => {
+    searchRequest('find', ({ matches, truncated }) => {
       search.matches = matches;
+      search.truncated = !!truncated;
       if (matches.length) {
         const found = anchor === null ? 0 : matches.findIndex(([start]) => start >= anchor);
         search.index = found < 0 ? 0 : found;
@@ -1447,6 +1694,7 @@
     stopSearch();
     search.matches = [];
     search.index = -1;
+    search.truncated = false;
     clearSearchHighlights();
     search.pending = true;
     updateSearchTools();
@@ -1513,7 +1761,9 @@
       textarea.dispatchEvent(new Event('input', { bubbles: true }));
       search.applying = false;
       const caret = textarea.selectionEnd;
-      search.feedback = `已替换 ${count} 处，可用 ⌘Z / Ctrl+Z 撤销。`;
+      search.feedback = search.truncated && all
+        ? '已替换全部匹配（超过 10,000 处），可用 ⌘Z / Ctrl+Z 撤销。'
+        : `已替换 ${count} 处，可用 ⌘Z / Ctrl+Z 撤销。`;
       runSearch(all ? 0 : caret + (start === end && !inserted.length ? 1 : 0));
       $('replace-input').focus({ preventScroll: true });
     });

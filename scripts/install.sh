@@ -48,7 +48,7 @@ rm -rf "$APP"
 osacompile -o "$APP" "$ROOT/app/LiteViewer.applescript"
 
 RES="$APP/Contents/Resources"
-cp "$ROOT/dist/viewer.html" "$ROOT/dist/head.html" "$ROOT/dist/tail.html" "$RES/"
+cp "$ROOT/dist/head.html" "$ROOT/dist/tail.html" "$RES/"
 cp "$ROOT/app/render.sh" "$RES/render.sh"
 cp "$ROOT/app/save_server.py" "$RES/save_server.py"
 printf '%s\n' "$RUNTIME_DIR/bin/python" > "$RES/python-path"

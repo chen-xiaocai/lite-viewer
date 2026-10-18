@@ -96,6 +96,17 @@ def main():
             assert gutter_lines(page, '.editor-gutter') == ['1', '2']
             print('PASS: editor wrap markers track typing; textarea and gutter heights stay aligned')
 
+            # 宽 fallback 字形（U+2E3B）不能被 ASCII 预筛跳过，续行标记必须出现。
+            fallback = folder / 'fallback.txt'
+            fallback.write_text('⸻' * 40)
+            page.set_viewport_size({'width': 1100, 'height': 800})
+            page.goto(make_page(folder, server, fallback))
+            page.wait_for_function('''() => {
+              const gutter = document.querySelector('.gutter');
+              return gutter && gutter.textContent.includes('...');
+            }''')
+            print('PASS: wide fallback glyph lines still get continuation markers')
+
             # Markdown 代码块同样换行而不是横向滚动。
             md = folder / 'wrap.md'
             md.write_text('# 标题\n\n```\n' + 'Z' * 800 + '\n```\n')

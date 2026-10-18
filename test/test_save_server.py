@@ -4,8 +4,10 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -158,6 +160,122 @@ class SaveTests(unittest.TestCase):
         self.assertEqual((status, result['code']), (409, 'conflict'))
         self.assertEqual(self.path.read_bytes(), b'changed during write')
         self.assertEqual(list(self.path.parent.glob('.*.liteviewer-*')), [])
+
+
+    def test_shutdown_returns_complete_response(self):
+        status, result = self.request('/shutdown', {})
+        self.assertEqual((status, result), (200, {'ok': True}))
+        deadline = time.time() + 3
+        while self.thread.is_alive() and time.time() < deadline:
+            time.sleep(.05)
+        self.assertFalse(self.thread.is_alive())
+
+    def test_read_binary(self):
+        request = urllib.request.Request(
+            self.url + '/read',
+            data=json.dumps({'path': str(self.path), 'binary': True}).encode(),
+            headers={'X-LiteViewer-Token': 'test-token', 'Origin': 'null'},
+        )
+        with self.opener.open(request) as response:
+            self.assertEqual(response.headers['Content-Type'], 'application/octet-stream')
+            self.assertEqual(response.read(), b'original\n')
+            state = json.loads(base64.b64decode(response.headers['X-LiteViewer-State']))
+        self.assertEqual(state, bridge.read_document(str(self.path))['state'])
+
+    def test_save_echo_false(self):
+        for encoding, codec, bom in [
+            ('UTF-8', 'utf-8', b''), ('UTF-8 (BOM)', 'utf-8', b'\xef\xbb\xbf'),
+            ('UTF-16 LE', 'utf-16-le', b'\xff\xfe'), ('UTF-16 BE', 'utf-16-be', b'\xfe\xff'),
+        ]:
+            with self.subTest(encoding=encoding):
+                status, result = self.request('/save', self.payload(text='修改\n', encoding=encoding, newline='LF', echo=False))
+                self.assertEqual(status, 200, result)
+                self.assertNotIn('content', result)
+                self.assertEqual(self.path.read_bytes(), bom + '修改\n'.encode(codec))
+
+    def test_save_original_echo_false(self):
+        original = b'\xef\xbb\xbfline\r\nnext\nend\r'
+        payload = self.payload(original=base64.b64encode(original).decode(), echo=False)
+        status, result = self.request('/save', payload)
+        self.assertEqual(status, 200, result)
+        self.assertNotIn('content', result)
+        self.assertEqual(self.path.read_bytes(), original)
+
+    def test_render_page_streaming_and_dedupe(self):
+        resources = Path(self.directory.name) / 'resources'
+        resources.mkdir()
+        (resources / 'head.html').write_text('<!doctype html><head></head><body>')
+        (resources / 'tail.html').write_text('</body></html>')
+        data = bytes(range(256)) * (bridge.RENDER_CHUNK // 256 + 17)
+        source = Path(self.directory.name) / 'big.bin'
+        source.write_bytes(data)
+        cache = Path(self.directory.name) / 'cache'
+        with patch.object(bridge, 'ensure_bridge', return_value={'url': 'http://127.0.0.1:1', 'token': 'test-token'}):
+            first = Path(bridge.render_page(resources, str(source), cache_dir=cache))
+            second = Path(bridge.render_page(resources, str(source), cache_dir=cache))
+        self.assertEqual(first, second)
+        match = re.search(r'<script type="text/plain" id="lv-doc"[^>]*>(.*?)</script>', first.read_text(encoding='utf-8'), re.S)
+        self.assertIsNotNone(match)
+        self.assertEqual(base64.b64decode(match.group(1)), data)
+
+    def test_render_page_dedupe_keeps_alias_path(self):
+        resources = Path(self.directory.name) / 'resources'
+        resources.mkdir()
+        (resources / 'head.html').write_text('<!doctype html><head></head><body>')
+        (resources / 'tail.html').write_text('</body></html>')
+        source = Path(self.directory.name) / 'notes.md'
+        source.write_text('# hi')
+        alias = Path(self.directory.name) / 'notes'
+        alias.symlink_to(source)
+        cache = Path(self.directory.name) / 'cache'
+        with patch.object(bridge, 'ensure_bridge', return_value={'url': 'http://127.0.0.1:1', 'token': 'test-token'}):
+            alias_page = Path(bridge.render_page(resources, str(alias), cache_dir=cache))
+            source_page = Path(bridge.render_page(resources, str(source), cache_dir=cache))
+        self.assertNotEqual(alias_page, source_page)
+        for page, expected in ((alias_page, alias), (source_page, source)):
+            text = page.read_text(encoding='utf-8')
+            match = re.search(r'id="lv-doc" data-path="([^"]+)"', text)
+            self.assertIsNotNone(match)
+            self.assertEqual(base64.b64decode(match.group(1)).decode(), os.path.abspath(expected))
+
+    def test_cache_prune_ttl_and_size(self):
+        cache = Path(self.directory.name) / 'cache'
+        cache.mkdir()
+        old = cache / 'v-old.html'
+        old.write_text('x')
+        os.utime(old, (time.time() - bridge.CACHE_TTL - 60,) * 2)
+        now = time.time()
+        fresh_old = cache / 'v-1.html'
+        fresh_old.write_text('a' * 20)
+        os.utime(fresh_old, (now - bridge.CACHE_MIN_AGE - 100, now - bridge.CACHE_MIN_AGE - 100))
+        fresh_new = cache / 'v-2.html'
+        fresh_new.write_text('b' * 20)
+        os.utime(fresh_new, (now - 50, now - 50))
+        stale_tmp = cache / '.v-tmp-stale.html'
+        stale_tmp.write_text('x')
+        os.utime(stale_tmp, (now - bridge.CACHE_TMP_TTL - 60, now - bridge.CACHE_TMP_TTL - 60))
+        fresh_tmp = cache / '.v-tmp-fresh.html'
+        fresh_tmp.write_text('y')
+        with patch.object(bridge, 'CACHE_MAX_BYTES', 30):
+            bridge.prune_cache(cache)
+        self.assertFalse(old.exists())
+        self.assertFalse(fresh_old.exists())
+        self.assertTrue(fresh_new.exists())
+        self.assertFalse(stale_tmp.exists())
+        self.assertTrue(fresh_tmp.exists())
+
+    def test_is_our_bridge_verification(self):
+        state = Path(self.directory.name) / 'bridge.json'
+        script = str(Path(bridge.__file__).resolve())
+        matching = type('Result', (), {'returncode': 0, 'stdout': f'python {script} --state {state}'})()
+        unrelated = type('Result', (), {'returncode': 0, 'stdout': '/usr/bin/other --state elsewhere'})()
+        with patch.object(bridge.subprocess, 'run', return_value=matching):
+            self.assertTrue(bridge.is_our_bridge(123, state))
+        with patch.object(bridge.subprocess, 'run', return_value=unrelated):
+            self.assertFalse(bridge.is_our_bridge(123, state))
+        with patch.object(bridge, 'is_our_bridge', return_value=False), patch.object(bridge.os, 'kill') as kill:
+            bridge.stop_stale_bridge({'pid': 123}, state)
+            kill.assert_not_called()
 
 
 if __name__ == '__main__':

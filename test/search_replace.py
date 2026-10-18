@@ -163,6 +163,12 @@ def main():
             page.locator('#btn-replace-all').click()
             expect(editor).to_have_value('safe!')
             expect(page.locator('#search-status')).to_contain_text('已替换 1 处')
+
+            # 匹配数量上限：超过 10,000 处时截断并标注 +。
+            editor.fill('a' * 10050 + '!')
+            find.fill('a')
+            expect(page.locator('#search-count')).to_have_text('1 / 10000+')
+            print('PASS: match count is capped at 10,000 and marked with +')
             assert not errors, errors
             print('PASS: read-only search, file switching, caret preservation, empty replacement undo, regex timeout and recovery; no uncaught page errors')
             browser.close()
