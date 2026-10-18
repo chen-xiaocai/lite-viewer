@@ -23,6 +23,7 @@ scripts/restore.sh [备份文件]     # 恢复为备份时的默认打开方式�
 
 - 顶部工具栏按用途分组：目录、左右翻转使用图标；查找、编辑和保存保留在主栏。**更多（···）** 中提供打开文件、另存为、复制路径和放弃修改，支持点击外部或 `Esc` 关闭。
 - 点击 **编辑**：左侧源码、右侧实时预览。Markdown 渲染正文，JSON / JSONL 显示树，CSV / TSV 显示表格，SVG 显示图片，代码及配置文件显示带行号的高亮预览；纯文本（.txt / .log 等）无预览，直接单栏编辑。JSON 可通过模式栏切换树或格式化预览；**查看** 切回单栏。
+- 预览和编辑中的超长行自动换行，不再出现横向滚动条；行号只对应逻辑行，折行产生的续行在行号列标记为 `...`，下一行继续按原行号编号。
 - **左右翻转** 交换两栏并记住位置，不影响当前修改、光标及撤销记录；窄窗口按上下排列。
 - 编辑模式下目录、源码和预览各自独立滚动，滚到边界也不会带动其他区域。
 - JSON / JSONL 编辑器将字符串中的 Unicode 转义中文和表情显示为可读字符，保留必要转义、原格式、重复键及大整数。未修改保存仍保留原始字节；修改后保存可读中文。JSON 格式错误不妨碍编辑和保存。
@@ -76,4 +77,5 @@ uv pip install --python .venv/bin/python playwright
 .venv/bin/python test/editor_preview.py
 .venv/bin/python test/editor_scroll.py
 .venv/bin/python test/search_replace.py
+.venv/bin/python test/wrap_lines.py
 ```

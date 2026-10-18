@@ -575,7 +575,7 @@
     const textarea = el('textarea', 'editor-textarea');
     textarea.setAttribute('aria-label', '编辑 ' + d.name);
     textarea.spellcheck = false;
-    textarea.wrap = 'off';
+    textarea.wrap = 'soft';
     let savedSource = d.savedText;
     let savedDisplay = editorText(d, savedSource);
     textarea.value = d.text === savedSource ? savedDisplay : editorText(d);
@@ -587,19 +587,26 @@
     highlights.setAttribute('aria-hidden', 'true');
     scroll.append(highlights, textarea);
     editorContent.append(gutter, scroll);
-    let gutterLines = -1;
+    let gutterLines = '';
+    let gutterFrame = 0;
     const updateGutter = () => {
-      let n = 1;
-      for (let i = textarea.value.indexOf('\n'); i !== -1; i = textarea.value.indexOf('\n', i + 1)) n++;
-      if (n === gutterLines) return;
-      gutterLines = n;
-      const nums = new Array(n);
-      for (let i = 0; i < n; i++) nums[i] = i + 1;
-      gutter.textContent = nums.join('\n');
+      const lines = textarea.value.split('\n');
+      const cs = getComputedStyle(textarea);
+      const width = textarea.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      const text = gutterText(wrapRowCounts(lines, width, wrapStyle(textarea)));
+      if (text !== gutterLines) {
+        gutterLines = text;
+        gutter.textContent = text;
+      }
+      fitGutter(gutter, lines.length);
+    };
+    const scheduleGutter = () => {
+      cancelAnimationFrame(gutterFrame);
+      gutterFrame = requestAnimationFrame(updateGutter);
     };
     pane.append(editorContent); box.append(pane);
     textarea.addEventListener('scroll', syncEditorHighlights);
-    new ResizeObserver(syncEditorHighlights).observe(textarea);
+    new ResizeObserver(() => { syncEditorHighlights(); scheduleGutter(); }).observe(textarea);
     let timer;
     let preview = null;
     if (!single) {
@@ -621,7 +628,7 @@
         savedDisplay = editorText(d, savedSource);
       }
       d.text = text === savedDisplay ? savedSource : text;
-      updateGutter();
+      scheduleGutter();
       updateTools();
       if (search.open && !search.applying) scheduleSearch(textarea.selectionStart, false);
       clearTimeout(timer);
@@ -634,6 +641,7 @@
       }
     });
     updateGutter();
+    scheduleGutter();
     refreshPreview(true);
     return box;
   }
@@ -725,12 +733,99 @@
 
   // ---------- 源码 ----------
 
+  // 自动换行后，一个逻辑行可能占多行显示；行号只标首行，续行标 WRAP_MARK。
+  const WRAP_MARK = '...';
+
+  function logicalLines(text) {
+    if (!text) return [];
+    const lines = text.split('\n');
+    if (lines.length > 1 && text.endsWith('\n')) lines.pop();
+    return lines;
+  }
+
+  const expandTabs = (text, size) => text.replace(/\t/g, (_, offset) => ' '.repeat(size - (offset % size)));
+
+  const measureCanvas = document.createElement('canvas');
+  const measureCtx = measureCanvas.getContext('2d');
+
+  function wrapStyle(node) {
+    const cs = getComputedStyle(node);
+    const fontSize = parseFloat(cs.fontSize) || 13;
+    return {
+      font: cs.font,
+      canvasFont: [cs.fontStyle, cs.fontWeight, cs.fontSize, cs.fontFamily].filter(Boolean).join(' '),
+      lineHeight: parseFloat(cs.lineHeight) || fontSize * 1.55,
+      tabSize: cs.tabSize,
+    };
+  }
+
+  // 与文本框 / pre 同款字体、宽度和换行规则，因此折行位置与显示一致。
+  let wrapBox = null;
+  function wrapMirror() {
+    if (!wrapBox) {
+      wrapBox = el('div');
+      wrapBox.setAttribute('aria-hidden', 'true');
+      wrapBox.style.cssText = 'position:fixed;top:0;left:0;z-index:-1;visibility:hidden;pointer-events:none;box-sizing:border-box;padding:0;border:0;margin:0;overflow:hidden;';
+      document.body.append(wrapBox);
+    }
+    return wrapBox;
+  }
+
+  function wrapRowCounts(texts, width, style) {
+    const counts = new Array(texts.length).fill(1);
+    if (!texts.length || !(width > 0)) return counts;
+    try { measureCtx.font = style.canvasFont; } catch (_) { /* 字体简写无法解析时逐个测量 */ }
+    const tabSize = parseFloat(style.tabSize) || 4;
+    const candidates = [];
+    for (let i = 0; i < texts.length; i++) {
+      let w;
+      try { w = measureCtx.measureText(expandTabs(texts[i], tabSize)).width; }
+      catch (_) { w = Infinity; }
+      // 画布与布局的度量可能略有差异，接近容器宽度时改用真实布局测量。
+      if (w > width * 0.95) candidates.push(i);
+    }
+    if (!candidates.length) return counts;
+    const box = wrapMirror();
+    box.style.width = width + 'px';
+    box.style.font = style.font;
+    box.style.lineHeight = style.lineHeight + 'px';
+    box.style.tabSize = style.tabSize;
+    const divs = candidates.map((i) => {
+      const div = el('div');
+      div.style.cssText = 'display:block;width:100%;min-height:' + style.lineHeight + 'px;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;';
+      div.textContent = texts[i];
+      box.append(div);
+      return div;
+    });
+    for (let k = 0; k < divs.length; k++) {
+      counts[candidates[k]] = Math.max(1, Math.round(divs[k].offsetHeight / style.lineHeight));
+    }
+    box.replaceChildren();
+    return counts;
+  }
+
+  function gutterText(counts) {
+    const out = [];
+    for (let i = 0; i < counts.length; i++) {
+      out.push(String(i + 1));
+      for (let k = 1; k < counts[i]; k++) out.push(WRAP_MARK);
+    }
+    return out.join('\n');
+  }
+
+  // 续行标记固定占三列，避免行号列在换行标记出现时变宽、反过来改变折行位置。
+  function fitGutter(gutter, lineTotal) {
+    const digits = Math.max(3, String(Math.max(1, lineTotal)).length);
+    gutter.style.minWidth = 'calc(' + digits + 'ch + 26px)';
+  }
+
   function sourceView(text, lang) {
     const box = el('div', 'code-wrap');
-    const n = lineCount(text);
-    const nums = new Array(n);
-    for (let i = 0; i < n; i++) nums[i] = i + 1;
-    const gutter = el('pre', 'gutter', nums.join('\n'));
+    const lines = logicalLines(text);
+    const gutter = el('pre', 'gutter');
+    gutter.setAttribute('aria-hidden', 'true');
+    fitGutter(gutter, lines.length);
+    gutter.textContent = gutterText(new Array(lines.length).fill(1));
     const pre = el('pre', 'src');
     const code = el('code', 'hljs');
     if (lang && text.length <= HIGHLIGHT_LIMIT && hljs.getLanguage(lang)) {
@@ -740,6 +835,27 @@
     }
     pre.append(code);
     box.append(gutter, pre);
+
+    const updateGutter = () => {
+      const cs = getComputedStyle(pre);
+      const width = pre.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      gutter.textContent = gutterText(wrapRowCounts(lines, width, wrapStyle(pre)));
+    };
+    let lastWidth = -1;
+    let frame = 0;
+    let observer;
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (!pre.isConnected) { observer.disconnect(); return; }
+        if (pre.clientWidth === lastWidth) return;
+        lastWidth = pre.clientWidth;
+        updateGutter();
+      });
+    };
+    observer = new ResizeObserver(schedule);
+    observer.observe(pre);
+    schedule();
     return box;
   }
 
@@ -1289,7 +1405,7 @@
         position: 'fixed', visibility: 'hidden', pointerEvents: 'none', top: '0', left: '0',
         width: textarea.clientWidth + 'px', font: style.font, lineHeight: style.lineHeight,
         padding: style.padding, tabSize: style.tabSize, boxSizing: 'border-box',
-        whiteSpace: 'pre', overflowWrap: style.overflowWrap,
+        whiteSpace: 'pre-wrap', overflowWrap: style.overflowWrap, wordBreak: style.wordBreak,
       });
       mirror.textContent = textarea.value.slice(0, match[0]);
       const marker = el('span', '', '\u200b');

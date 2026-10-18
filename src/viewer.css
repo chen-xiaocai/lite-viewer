@@ -227,7 +227,10 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
   color: var(--fg-soft); opacity: 0.6; user-select: none; white-space: pre;
   border-right: 1px solid var(--border); background: var(--bg-soft);
 }
-pre.src { flex: 1; min-width: 0; margin: 0; padding: 12px 16px 24px; overflow-x: auto; tab-size: 4; }
+pre.src {
+  flex: 1; min-width: 0; margin: 0; padding: 12px 16px 24px; tab-size: 4;
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
+}
 pre.src code { font: inherit; }
 
 /* ---------- 编辑器 ---------- */
@@ -252,7 +255,7 @@ body.editing #toc { position: static; max-height: none; overscroll-behavior: con
   overflow: hidden; font: inherit;
 }
 .editor-scroll { flex: 1; display: flex; position: relative; min-width: 0; min-height: 0; overflow: hidden; }
-.editor-highlights { position: absolute; inset: 0; margin: 0; padding: 12px 16px 24px; overflow: hidden; font: inherit; tab-size: 4; white-space: pre; color: transparent; pointer-events: none; }
+.editor-highlights { position: absolute; inset: 0; margin: 0; padding: 12px 16px 24px; overflow: hidden; font: inherit; tab-size: 4; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; color: transparent; pointer-events: none; }
 .editor-highlights mark { color: transparent; background: var(--mark); border-radius: 2px; }
 .editor-highlights mark.current { background: color-mix(in srgb, var(--accent) 25%, transparent); outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 3px; }
 .editor-highlights mark.zero { display: inline-block; width: 2px; margin-right: -2px; height: 1em; vertical-align: text-bottom; }
@@ -260,7 +263,8 @@ body.editing #toc { position: static; max-height: none; overscroll-behavior: con
   position: relative;
   flex: 1; width: 100%; min-height: 0; resize: none; border: 0; outline: 0;
   padding: 12px 16px 24px; background: transparent; color: var(--fg); font: inherit;
-  tab-size: 4; white-space: pre; overflow: auto; overscroll-behavior: contain;
+  tab-size: 4; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
+  overflow: auto; overscroll-behavior: contain;
 }
 .editor-preview { display: flex; flex-direction: column; background: var(--bg); }
 .editor-preview-content { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
@@ -299,7 +303,7 @@ body.editing #toc { position: static; max-height: none; overscroll-behavior: con
 .md hr { height: 2px; border: 0; background: var(--border); margin: 1.5em 0; }
 .md blockquote { padding: 0 1em; color: var(--fg-soft); border-left: 4px solid var(--border); }
 .md code { font: 0.875em var(--mono); padding: 0.15em 0.4em; background: var(--bg-soft); border-radius: 5px; }
-.md pre { padding: 14px 16px; overflow: auto; background: var(--bg-soft); border-radius: 8px; font: 13px/1.5 var(--mono); }
+.md pre { padding: 14px 16px; overflow: auto; background: var(--bg-soft); border-radius: 8px; font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
 .md pre code { padding: 0; background: none; font-size: inherit; }
 .md table { border-collapse: collapse; display: block; overflow: auto; max-width: 100%; }
 .md th, .md td { padding: 6px 13px; border: 1px solid var(--border); }
@@ -314,11 +318,11 @@ body.editing #toc { position: static; max-height: none; overscroll-behavior: con
 /* ---------- JSON 树 ---------- */
 .json { padding: 12px 16px 48px; font: 13px/1.6 var(--mono); }
 .json details { padding-left: 1.2em; }
-.json details > summary { margin-left: -1.2em; cursor: pointer; list-style: none; }
+.json details > summary { margin-left: -1.2em; cursor: pointer; list-style: none; overflow-wrap: anywhere; }
 .json details > summary::before { content: "▸"; display: inline-block; width: 1.2em; color: var(--fg-soft); }
 .json details[open] > summary::before { content: "▾"; }
 .json details > summary::-webkit-details-marker { display: none; }
-.json .row { padding-left: 1.2em; }
+.json .row { padding-left: 1.2em; overflow-wrap: anywhere; }
 .json .k { color: var(--j-key); }
 .json .s { color: var(--j-str); white-space: pre-wrap; word-break: break-word; }
 .json .n { color: var(--j-num); }
@@ -332,8 +336,9 @@ body.editing #toc { position: static; max-height: none; overscroll-behavior: con
 .table-wrap { padding: 0 0 48px; overflow: auto; }
 table.grid { border-collapse: collapse; font-size: 13px; }
 table.grid th, table.grid td {
-  padding: 4px 10px; border: 1px solid var(--border); white-space: pre; vertical-align: top;
-  max-width: 480px; overflow: hidden; text-overflow: ellipsis;
+  padding: 4px 10px; border: 1px solid var(--border); white-space: pre-wrap; vertical-align: top;
+  overflow-wrap: anywhere; word-break: break-word;
+  max-width: 480px; overflow: hidden;
 }
 table.grid thead th { position: sticky; top: var(--bar-height); background: var(--bg-soft); font-weight: 600; z-index: 1; }
 table.grid td.idx, table.grid th.idx { color: var(--fg-soft); text-align: right; background: var(--bg-soft); }
