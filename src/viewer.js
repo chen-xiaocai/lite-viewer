@@ -24,6 +24,7 @@
   const ICONS = {
     toc: '<path d="M8 5h12M8 12h12M8 19h12M3 5h.01M3 12h.01M3 19h.01"/>',
     swap: '<path d="M4 7h16m-4-4 4 4-4 4M20 17H4m4-4-4 4 4 4"/>',
+    lines: '<rect x="3" y="4" width="3.5" height="16" rx="1"/><path d="M10 7h11M10 12h11M10 17h11"/>',
     search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
     edit: '<path d="m16 3 5 5M4 20l5-1L21 7a2 2 0 0 0-5-5L4 14z"/>',
     save: '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12l4 4v12a2 2 0 0 1-2 2ZM7 3v6h10V3M7 21v-8h10v8"/>',
@@ -303,7 +304,51 @@
   window.addEventListener('lv-font-scale', () => {
     document.querySelectorAll('.editor-textarea, pre.src').forEach((node) => node._lvFontChange?.());
   });
+  // 打印页宽由纸张尺寸和方向决定：Chrome 进入打印预览时，matchMedia('print')
+  // 的 change 事件里排版已经切换到真实页宽，此时同步重测行号续行；
+  // 退出打印后同一监听器再按屏幕宽度恢复，横版 / 竖版及各种纸张都能对齐。
+  // 编辑模式的打印布局完全由 @media print 里的 body.editing 规则描述，这里不改布局，
+  // 只刷新预览内容和行号测量，避免打印预览按编辑界面的固定视口高度只排出一页。
+  const remeasureSourceGutters = () => {
+    document.querySelectorAll('pre.src, .editor-textarea').forEach((node) => node._lvRemeasure?.());
+  };
+  // 打印前把防抖中的实时预览 / 纯文本纸面副本刷新到最新文本；刷新失败不影响按纸张分页。
+  const prepareForPrint = () => {
+    if (state.editing && state.doc) {
+      const preview = document.querySelector('.editor-preview-content');
+      if (preview) {
+        try { refreshEditorPreview(state.doc, preview); }
+        catch (error) { console.error(error); }
+      }
+    }
+    remeasureSourceGutters();
+  };
+  const printQuery = window.matchMedia('print');
+  const onPrintMediaChange = (event) => {
+    if (event.matches) prepareForPrint();
+    else remeasureSourceGutters();
+  };
+  if (printQuery.addEventListener) printQuery.addEventListener('change', onPrintMediaChange);
+  else printQuery.addListener(onPrintMediaChange);
+  window.addEventListener('beforeprint', prepareForPrint);
+  window.addEventListener('afterprint', remeasureSourceGutters);
   applyFontScale();
+
+  // 行号显示开关对所有源码 / 编辑器视图生效，偏好保存在本机。
+  let lineNumbers = store.get('lineNumbers', true);
+  function applyLineNumbers() {
+    document.body.classList.toggle('no-lines', !lineNumbers);
+    const button = $('btn-lines');
+    button.classList.toggle('on', lineNumbers);
+    button.setAttribute('aria-pressed', String(lineNumbers));
+    button.title = lineNumbers ? '隐藏行号' : '显示行号';
+  }
+  $('btn-lines').onclick = () => {
+    lineNumbers = !lineNumbers;
+    store.set('lineNumbers', lineNumbers);
+    applyLineNumbers();
+  };
+  applyLineNumbers();
   const embedded = $('lv-doc');
   const bridgeMetadata = $('lv-bridge');
   const bridge = {
@@ -428,6 +473,7 @@
     $('btn-find').disabled = state.saving;
     $('btn-font-dec').hidden = d.text === undefined;
     $('btn-font-inc').hidden = d.text === undefined;
+    $('btn-lines').hidden = d.text === undefined;
     $('btn-toc').setAttribute('aria-pressed', String(state.toc));
     const textarea = document.querySelector('.editor-textarea');
     if (textarea) textarea.readOnly = state.saving;
@@ -663,6 +709,305 @@
     notice(msgs);
   }
 
+  // ---------- Markdown 注释切换 ----------
+
+  // VS Code 内置的 Markdown 只声明了块注释，⌘/ 会回退到 <!-- -->：
+  // 从首个非空白字符包到行尾，缩进留在注释外，注释符内侧各带一个空格；
+  // 再次触发时连同空格一起移除。这里按同样的规则处理单个选区。
+  const MD_COMMENT_START = '<!--';
+  const MD_COMMENT_END = '-->';
+
+  function toggleMarkdownComment(textarea) {
+    const value = textarea.value;
+    const selStart = textarea.selectionStart;
+    const selEnd = textarea.selectionEnd;
+    const collapsed = selStart === selEnd;
+    const backward = !collapsed && textarea.selectionDirection === 'backward';
+    const lineStartAt = (pos) => pos > 0 ? value.lastIndexOf('\n', pos - 1) + 1 : 0;
+    const lineEndAt = (start) => {
+      const end = value.indexOf('\n', start);
+      return end < 0 ? value.length : end;
+    };
+    const firstNonWs = (text) => {
+      const index = text.search(/\S/);
+      return index < 0 ? text.length : index;
+    };
+
+    const firstLine = lineStartAt(selStart);
+    let lastLine = lineStartAt(selEnd);
+    // 选区停在下一行行首时，那一行不算选中。
+    if (!collapsed && firstLine !== lastLine && selEnd === lastLine) lastLine = lineStartAt(selEnd - 1);
+    const lastLineEnd = lineEndAt(lastLine);
+
+    // 光标在空行上时不做任何处理，也不移动光标。
+    if (collapsed && value.slice(firstLine, lastLineEnd).trim() === '') return;
+
+    // 跨行 <!-- … --> 块：整块选中才取消注释，只覆盖一部分时跳过，避免破坏边界。
+    const handledRanges = [];
+    const protectedRanges = [];
+    const edits = [];
+    for (let open = value.indexOf(MD_COMMENT_START); open !== -1; ) {
+      const close = value.indexOf(MD_COMMENT_END, open + MD_COMMENT_START.length);
+      if (close < 0) break;
+      const openLine = lineStartAt(open);
+      const closeLine = lineStartAt(close);
+      if (openLine !== closeLine && open <= lastLineEnd && close + MD_COMMENT_END.length >= firstLine) {
+        if (collapsed) return;
+        const openText = value.slice(openLine, lineEndAt(openLine));
+        const closeText = value.slice(closeLine, lineEndAt(closeLine));
+        const cleanOpen = firstNonWs(openText) === open - openLine;
+        const cleanClose = closeText.replace(/\s+$/, '').length === close - closeLine + MD_COMMENT_END.length;
+        if (open >= firstLine && close + MD_COMMENT_END.length <= lastLineEnd && cleanOpen && cleanClose) {
+          let openLen = MD_COMMENT_START.length;
+          if (value.charCodeAt(open + openLen) === 32) openLen += 1;
+          let closeFrom = close;
+          if (closeFrom > 0 && value.charCodeAt(closeFrom - 1) === 32) closeFrom -= 1;
+          edits.push({ from: open, to: open + openLen, text: '' });
+          edits.push({ from: closeFrom, to: close + MD_COMMENT_END.length, text: '' });
+          handledRanges.push([openLine, lineEndAt(closeLine)]);
+        } else {
+          protectedRanges.push([openLine, lineEndAt(closeLine)]);
+        }
+      }
+      open = value.indexOf(MD_COMMENT_START, close + MD_COMMENT_END.length);
+    }
+
+    // 逐行解析 `<!-- … -->`：缩进留在注释外，注释符内侧的空格随符号一起增删。
+    const parseComment = (text) => {
+      const indent = firstNonWs(text);
+      const core = text.slice(indent);
+      const trimmed = core.replace(/\s+$/, '');
+      if (trimmed.length < 7 || !trimmed.startsWith(MD_COMMENT_START) || !trimmed.endsWith(MD_COMMENT_END)) return null;
+      let inner = trimmed.slice(MD_COMMENT_START.length, -MD_COMMENT_END.length);
+      let startLen = MD_COMMENT_START.length;
+      let endLen = MD_COMMENT_END.length;
+      if (inner.startsWith(' ')) { inner = inner.slice(1); startLen++; }
+      if (inner.endsWith(' ')) { inner = inner.slice(0, -1); endLen++; }
+      return { indent, inner, trailing: core.slice(trimmed.length), startLen, endLen, length: trimmed.length };
+    };
+
+    const lines = [];
+    for (let start = firstLine; ; ) {
+      const end = lineEndAt(start);
+      lines.push({ start, end, text: value.slice(start, end) });
+      if (start >= lastLine) break;
+      start = end + 1;
+    }
+
+    const inRanges = (ranges, start) => ranges.some(([from, to]) => start >= from && start <= to);
+    let skipped = 0;
+    for (const line of lines) {
+      if (inRanges(handledRanges, line.start)) continue;
+      if (inRanges(protectedRanges, line.start)) { skipped++; continue; }
+      // 空行（光标所在行或选区中的行）不参与注释，保持原样。
+      if (line.text.trim() === '') continue;
+      const parsed = parseComment(line.text);
+      if (parsed) {
+        const from = line.start + parsed.indent;
+        const end = from + parsed.length;
+        edits.push({ from, to: from + parsed.startLen, text: '' });
+        edits.push({ from: end - parsed.endLen, to: end, text: '' });
+        continue;
+      }
+      // 无法安全判定的跨行标记（半截 <!-- / -->）保持原样，避免破坏注释边界。
+      if (line.text.includes(MD_COMMENT_START) || line.text.includes(MD_COMMENT_END)) { skipped++; continue; }
+      const indent = firstNonWs(line.text);
+      edits.push({ from: line.start + indent, to: line.start + indent, text: MD_COMMENT_START + ' ' });
+      edits.push({ from: line.end, to: line.end, text: ' ' + MD_COMMENT_END });
+    }
+
+    if (skipped) toast('选区内有无法安全切换的跨行注释，相关行已跳过');
+    if (!edits.length) return;
+
+    // 所有插入 / 删除合成一次替换，保留原生撤销栈。
+    edits.sort((a, b) => a.from - b.from || a.to - b.to);
+    let replacement = value.slice(firstLine, lastLineEnd);
+    for (let i = edits.length - 1; i >= 0; i--) {
+      const edit = edits[i];
+      replacement = replacement.slice(0, edit.from - firstLine) + edit.text + replacement.slice(edit.to - firstLine);
+    }
+    if (replacement === value.slice(firstLine, lastLineEnd)) return;
+
+    const map = (pos, isEnd) => {
+      let delta = 0;
+      for (const edit of edits) {
+        if (edit.from === edit.to) {
+          if (edit.from < pos || (edit.from === pos && !isEnd)) delta += edit.text.length;
+        } else if (pos >= edit.to) {
+          delta -= edit.to - edit.from;
+        } else if (pos > edit.from) {
+          delta -= pos - edit.from;
+        }
+      }
+      return pos + delta;
+    };
+
+    let newStart, newEnd;
+    if (collapsed) {
+      // 逐行注释的习惯：操作完直接跳到下一行行首，方便连续注释。
+      let delta = 0;
+      for (const edit of edits) delta += edit.text.length - (edit.to - edit.from);
+      const lineLength = lastLineEnd - firstLine + delta;
+      newStart = newEnd = lastLineEnd < value.length ? firstLine + lineLength + 1 : firstLine + lineLength;
+    } else {
+      newStart = map(selStart, false);
+      newEnd = map(selEnd, true);
+    }
+
+    const total = value.length - (lastLineEnd - firstLine) + replacement.length;
+    const clamp = (pos) => Math.max(0, Math.min(total, pos));
+    textarea.setSelectionRange(firstLine, lastLineEnd);
+    if (!document.execCommand('insertText', false, replacement)) {
+      textarea.setRangeText(replacement, firstLine, lastLineEnd, 'end');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    textarea.setSelectionRange(clamp(newStart), clamp(newEnd), collapsed ? 'none' : backward ? 'backward' : 'forward');
+  }
+
+  // textarea 不支持拖动已选中的文字，这里按坐标取插入点并整体移动。
+  function enableTextDrag(textarea) {
+    let drag = null;
+    let caret = null;
+    let mirror = null;
+    const hideCaret = () => {
+      caret?.remove();
+      caret = null;
+    };
+    const clearDragVisuals = () => {
+      hideCaret();
+      mirror?.remove();
+      mirror = null;
+    };
+    // 用与 textarea 相同排版的镜像 div 把字符偏移换算成屏幕坐标；
+    // 镜像只在一次拖动里创建一次，之后用 Range 定位插入点。
+    const placeCaret = (offset) => {
+      if (!mirror) {
+        const area = textarea.getBoundingClientRect();
+        const cs = getComputedStyle(textarea);
+        mirror = el('div', 'drag-mirror');
+        mirror.style.left = area.left + 'px';
+        mirror.style.top = area.top + 'px';
+        mirror.style.width = textarea.clientWidth + 'px';
+        mirror.style.height = textarea.clientHeight + 'px';
+        mirror.style.padding = cs.padding;
+        mirror.style.fontFamily = cs.fontFamily;
+        mirror.style.fontSize = cs.fontSize;
+        mirror.style.fontWeight = cs.fontWeight;
+        mirror.style.fontStyle = cs.fontStyle;
+        mirror.style.lineHeight = cs.lineHeight;
+        mirror.style.letterSpacing = cs.letterSpacing;
+        mirror.style.tabSize = cs.tabSize;
+        mirror.textContent = textarea.value;
+        document.body.append(mirror);
+      }
+      mirror.scrollTop = textarea.scrollTop;
+      mirror.scrollLeft = textarea.scrollLeft;
+      const node = mirror.firstChild;
+      if (!node) { hideCaret(); return; }
+      const at = Math.min(offset, node.length);
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at);
+      const rect = range.getBoundingClientRect();
+      const area = textarea.getBoundingClientRect();
+      if (!rect.height || rect.bottom < area.top || rect.top > area.bottom) { hideCaret(); return; }
+      if (!caret) {
+        caret = el('div', 'drag-caret');
+        document.body.append(caret);
+      }
+      caret.style.left = rect.left + 'px';
+      caret.style.top = rect.top + 'px';
+      caret.style.height = (parseFloat(getComputedStyle(textarea).lineHeight) || rect.height) + 'px';
+    };
+    const offsetAt = (x, y) => {
+      const rect = textarea.getBoundingClientRect();
+      if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return null;
+      const position = document.caretPositionFromPoint?.(x, y);
+      if (!position || position.offsetNode !== textarea) return null;
+      return Math.max(0, Math.min(textarea.value.length, position.offset));
+    };
+    const restore = (state) => textarea.setSelectionRange(state.start, state.end);
+    const finish = () => {
+      drag = null;
+      textarea.classList.remove('dragging');
+      clearDragVisuals();
+      window.removeEventListener('mousemove', onMove, true);
+      window.removeEventListener('mouseup', onUp, true);
+      window.removeEventListener('blur', onCancel, true);
+    };
+    const onCancel = () => {
+      if (!drag) return;
+      restore(drag);
+      finish();
+    };
+    const onMove = (event) => {
+      if (!drag) return;
+      const rect = textarea.getBoundingClientRect();
+      if (event.clientY < rect.top + 24) textarea.scrollTop -= 14;
+      else if (event.clientY > rect.bottom - 24) textarea.scrollTop += 14;
+      const at = offsetAt(event.clientX, event.clientY);
+      if (at !== null) drag.drop = at;
+      if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 4) drag.moved = true;
+      if (!drag.moved) return;
+      // 落点在选区内部时松手不会移动，不显示插入光标。
+      if (drag.drop === null || (drag.drop >= drag.start && drag.drop <= drag.end)) { hideCaret(); return; }
+      placeCaret(drag.drop);
+    };
+    const onUp = (event) => {
+      if (!drag) return;
+      const state = drag;
+      const at = offsetAt(event.clientX, event.clientY);
+      finish();
+      if (!textarea.isConnected) return;
+      if (!state.moved) {
+        // 选区内的普通点击：按原生行为折叠到点击位置。
+        textarea.setSelectionRange(state.from, state.from);
+        return;
+      }
+      if (at === null || (at >= state.start && at <= state.end)) {
+        restore(state);
+        return;
+      }
+      const text = textarea.value;
+      const selected = text.slice(state.start, state.end);
+      let from, to, replacement, selectedAt;
+      if (at < state.start) {
+        from = at;
+        to = state.end;
+        replacement = selected + text.slice(at, state.start);
+        selectedAt = at;
+      } else {
+        from = state.start;
+        to = at;
+        replacement = text.slice(state.end, at) + selected;
+        selectedAt = at - selected.length;
+      }
+      if (replacement === text.slice(from, to)) return;
+      textarea.setSelectionRange(from, to);
+      // 一次替换保住原生撤销栈：⌘Z 可整体撤销这次拖动。
+      if (!document.execCommand('insertText', false, replacement)) {
+        textarea.setRangeText(replacement, from, to, 'end');
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      textarea.setSelectionRange(selectedAt, selectedAt + selected.length, 'forward');
+    };
+    textarea.addEventListener('mousedown', (event) => {
+      if (event.button !== 0 || event.shiftKey || textarea.readOnly) return;
+      const start = textarea.selectionStart;
+      const end = textarea.selectionEnd;
+      if (start === end) return;
+      const at = offsetAt(event.clientX, event.clientY);
+      if (at === null || at < start || at >= end) return;
+      event.preventDefault();
+      textarea.focus({ preventScroll: true });
+      drag = { start, end, from: at, x: event.clientX, y: event.clientY, drop: at, moved: false };
+      textarea.classList.add('dragging');
+      window.addEventListener('mousemove', onMove, true);
+      window.addEventListener('mouseup', onUp, true);
+      window.addEventListener('blur', onCancel, true);
+    });
+  }
+
   function editorView(d) {
     const single = singlePane(d);
     const box = el('div', 'editor-wrap' + (single ? ' single' : ' split' + (state.previewFirst ? ' preview-first' : '')));
@@ -682,6 +1027,14 @@
     const highlights = el('pre', 'editor-highlights');
     highlights.setAttribute('aria-hidden', 'true');
     scroll.append(highlights, textarea);
+    // 纯文本单栏没有预览栏；打印时用这个同步的 pre 代替 textarea，
+    // 避免表单控件在打印分页里被截断或重复计算高度。
+    const printSrc = single ? el('pre', 'editor-print-src') : null;
+    if (printSrc) {
+      printSrc.setAttribute('aria-hidden', 'true');
+      printSrc.textContent = textarea.value;
+      scroll.append(printSrc);
+    }
     editorContent.append(gutter, scroll);
     let gutterLines = '';
     let gutterFrame = 0;
@@ -689,17 +1042,27 @@
     let gutterTextValue = null;
     let gutterBoxWidth = -1;
     let gutterLineCount = -1;
+    // 屏幕上预先记下纸面副本的文本，避免每次输入都回读整段 textContent。
+    let printSrcText = printSrc ? textarea.value : null;
     const updateGutter = () => {
       if (!textarea.isConnected) return;
       const value = textarea.value;
-      const boxWidth = textarea.clientWidth;
+      // 打印时 textarea 被隐藏，宽度和字体改取纸面正文 pre 的（两者的字体不同，
+      // 必须用实际显示的那个节点来测量折行）。
+      const source = textarea.clientWidth ? textarea : (printSrc || textarea);
+      const boxWidth = source.clientWidth;
+      if (printSrc && printSrcText !== value) {
+        printSrcText = value;
+        printSrc.textContent = value;
+      }
       if (value === gutterTextValue && boxWidth === gutterBoxWidth) return;
       gutterTextValue = value;
       gutterBoxWidth = boxWidth;
-      const cs = getComputedStyle(textarea);
+      const cs = getComputedStyle(source);
       const width = boxWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-      const lines = value.split('\n');
-      const text = gutterText(wrapRowCounts(lines, width, wrapStyle(textarea, cs)));
+      // print 元素不会为末尾换行保留空行，纸面行号按逻辑行计算；屏幕上的 textarea 会。
+      const lines = source === printSrc ? logicalLines(value) : value.split('\n');
+      const text = gutterText(wrapRowCounts(lines, width, wrapStyle(source, cs)));
       if (text !== gutterLines) {
         gutterLines = text;
         gutter.textContent = text;
@@ -724,6 +1087,12 @@
       gutterBoxWidth = -1;
       syncEditorHighlights();
       runGutter();
+    };
+    // 打印时按纸张宽度同步重测行号列（纯文本单栏直接打印编辑器的正文和行号）。
+    textarea._lvRemeasure = () => {
+      gutterTextValue = null;
+      gutterBoxWidth = -1;
+      updateGutter();
     };
     pane.append(editorContent); box.append(pane);
     textarea.addEventListener('scroll', () => { syncEditorHighlights(); onPaneScroll('source', textarea); }, { passive: true });
@@ -764,8 +1133,16 @@
       if (event.key === 'Tab') {
         event.preventDefault();
         document.execCommand('insertText', false, '\t');
+        return;
+      }
+      // Markdown 的注释切换与 VS Code 一致：⌘/ 或 Ctrl+/。
+      if (d.kind === 'markdown' && !event.altKey && !event.shiftKey && !event.isComposing &&
+          (event.metaKey || event.ctrlKey) && (event.key === '/' || event.code === 'Slash')) {
+        event.preventDefault();
+        toggleMarkdownComment(textarea);
       }
     });
+    enableTextDrag(textarea);
     scheduleGutter();
     refreshPreview(true);
     return box;
@@ -1103,20 +1480,30 @@
     pre.append(code);
     box.append(gutter, pre);
 
-    const updateGutter = () => {
-      const cs = getComputedStyle(pre);
-      const width = pre.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-      gutter.textContent = gutterText(wrapRowCounts(lines, width, wrapStyle(pre)));
-    };
+    // 页宽和缩放后的内容宽度带小数，clientWidth 取整会让临界行少算一行；
+    // 用计算样式里的精确宽度测量，打印时行号才与正文逐行一致。
     let lastWidth = -1;
+    const contentWidth = () => {
+      const cs = getComputedStyle(pre);
+      return parseFloat(cs.width) - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    };
+    const updateGutter = () => {
+      const width = contentWidth();
+      gutter.textContent = gutterText(wrapRowCounts(lines, width, wrapStyle(pre)));
+      lastWidth = width;
+    };
     let frame = 0;
     let observer;
     const schedule = () => {
+      // 打印布局下 rAF 不保证在输出前执行：页宽变化时直接同步重测。
+      if (printQuery.matches) {
+        if (contentWidth() !== lastWidth) updateGutter();
+        return;
+      }
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         if (!pre.isConnected) { observer.disconnect(); return; }
-        if (pre.clientWidth === lastWidth) return;
-        lastWidth = pre.clientWidth;
+        if (contentWidth() === lastWidth) return;
         updateGutter();
       });
     };
@@ -1125,6 +1512,11 @@
     pre._lvFontChange = () => {
       lastWidth = -1;
       schedule();
+    };
+    // 打印前同步按打印页宽重新测量折行，保证行号列与正文逐行对齐。
+    pre._lvRemeasure = () => {
+      lastWidth = -1;
+      updateGutter();
     };
     schedule();
     return box;
@@ -1155,6 +1547,84 @@
     };
     walk(tokens, 0, source.length);
     return offsets;
+  }
+
+  // 给顶层渲染块记录源码区间，复制预览时据此恢复源码中的空行。
+  function annotateMarkdownBlocks(root, tokens, source, base) {
+    const blocks = [];
+    let cursor = 0;
+    for (const token of tokens) {
+      const raw = token.raw || '';
+      let start = source.indexOf(raw, cursor);
+      if (start < 0) start = cursor;
+      cursor = start + raw.length;
+      if (['heading', 'paragraph', 'code', 'table', 'blockquote', 'list', 'hr'].includes(token.type)) {
+        blocks.push({ start: start + base, end: cursor + base, type: token.type });
+      }
+    }
+    const elements = [...root.children].filter((node) => !node.classList.contains('front-matter'));
+    let index = 0;
+    const matches = (element, type) => {
+      if (type === 'heading') return /^H[1-6]$/.test(element.tagName);
+      if (type === 'list') return element.tagName === 'UL' || element.tagName === 'OL';
+      return { paragraph: 'P', code: 'PRE', table: 'TABLE', blockquote: 'BLOCKQUOTE', hr: 'HR' }[type] === element.tagName;
+    };
+    for (const block of blocks) {
+      while (index < elements.length) {
+        const element = elements[index++];
+        if (!matches(element, block.type)) continue;
+        element.dataset.sourceEnd = String(block.end);
+        if (element.dataset.source === undefined) element.dataset.source = String(block.start);
+        break;
+      }
+    }
+  }
+
+  function rangeInnerText(range) {
+    const holder = el('div');
+    holder.style.cssText = 'position:fixed;left:-10000px;top:0;white-space:pre-wrap;';
+    holder.append(range.cloneContents());
+    document.body.append(holder);
+    const text = holder.innerText;
+    holder.remove();
+    return text;
+  }
+
+  // 预览里跨多个块复制时，用块间源码换行数替换浏览器折叠后的段落间隔，保留空行。
+  function copyMarkdownSelection(event, root, source) {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || !selection.rangeCount) return;
+    const range = selection.getRangeAt(0);
+    if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return;
+    const blocks = [];
+    for (const node of root.children) {
+      if (!(node instanceof Element) || !range.intersectsNode(node)) continue;
+      if (node.dataset.source === undefined) return;
+      blocks.push(node);
+    }
+    if (blocks.length < 2) return;
+    let text = '';
+    for (let i = 0; i < blocks.length; i++) {
+      const block = blocks[i];
+      const blockRange = document.createRange();
+      blockRange.selectNode(block);
+      const sub = range.cloneRange();
+      if (sub.compareBoundaryPoints(Range.START_TO_START, blockRange) < 0) sub.setStart(blockRange.startContainer, blockRange.startOffset);
+      if (sub.compareBoundaryPoints(Range.END_TO_END, blockRange) > 0) sub.setEnd(blockRange.endContainer, blockRange.endOffset);
+      const part = (sub.toString() === block.textContent ? block.innerText : rangeInnerText(sub)).replace(/^\n+|\n+$/g, '');
+      if (i) {
+        const previous = blocks[i - 1];
+        const gap = source.slice(Number(previous.dataset.sourceEnd), Number(block.dataset.source));
+        text += '\n'.repeat(Math.max(1, (gap.match(/\n/g) || []).length));
+      }
+      text += part;
+    }
+    if (!text) return;
+    event.clipboardData.setData('text/plain', text);
+    const holder = el('div');
+    holder.append(range.cloneContents());
+    event.clipboardData.setData('text/html', holder.innerHTML);
+    event.preventDefault();
   }
 
   let headingOffsets = [];
@@ -1191,6 +1661,8 @@
     const html = DOMPurify.sanitize(front + markdown.parser(tokens), { ALLOWED_URI_REGEXP: URI_OK, ADD_ATTR: ['target'] });
     const root = el('article', 'md');
     root.innerHTML = html;
+    annotateMarkdownBlocks(root, tokens, src, frontLength);
+    root.addEventListener('copy', (event) => copyMarkdownSelection(event, root, d.text));
     fixLinks(root, d, msgs);
     buildToc(root);
     return root;

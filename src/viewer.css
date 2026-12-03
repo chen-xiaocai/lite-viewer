@@ -235,6 +235,7 @@ pre.src {
   white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
 }
 pre.src code { font: inherit; }
+body.no-lines .gutter, body.no-lines .editor-gutter, body.no-lines table.grid .idx { display: none; }
 
 /* ---------- 编辑器 ---------- */
 body.editing { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
@@ -268,6 +269,18 @@ body.editing #toc { position: static; max-height: none; overscroll-behavior: con
   padding: 12px 16px 24px; background: transparent; color: var(--fg); font: inherit;
   tab-size: 4; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
   overflow: auto; overscroll-behavior: contain;
+}
+/* 纯文本单栏的纸面正文：屏幕上不渲染，打印时才显示。 */
+.editor-print-src { display: none; }
+.editor-textarea.dragging { cursor: grabbing; }
+/* 拖动选中的文字时，在松手后的插入位置显示竖直光标。 */
+.drag-mirror {
+  position: fixed; visibility: hidden; overflow: hidden; box-sizing: border-box;
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; pointer-events: none;
+}
+.drag-caret {
+  position: fixed; z-index: 60; width: 2px; margin-left: -1px; border-radius: 1px;
+  background: var(--accent); pointer-events: none;
 }
 .editor-preview { display: flex; flex-direction: column; background: var(--bg); }
 .editor-preview-content { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
@@ -368,7 +381,42 @@ table.grid td.idx, table.grid th.idx { color: var(--fg-soft); text-align: right;
 .hljs-emphasis { font-style: italic; }
 .hljs-strong { font-weight: 600; }
 
+/* 打印页宽由纸张决定，正文铺满可打印区域；行号续行在进入打印预览时按真实页宽重测。 */
+@page { margin: 12mm; }
+/* 以下编辑模式规则完全由 body.editing 驱动，不在打印事件里临时切换布局：
+   打印预览一旦在 DOM 变更前抓取排版，就会按编辑界面的固定视口高度只排出一页。 */
 @media print {
-  #bar, #toc, .notice { display: none !important; }
+  /* 纸张固定按 100% 字号输出，屏幕上的缩放倍率不影响打印效果。 */
+  :root { --doc-scale: 1 !important; }
+  #bar, #toc, .notice, #drop-mask, #toast, .dialog { display: none !important; }
   .md { max-width: none; padding: 0; }
+
+  /* 编辑模式：去掉固定视口高度和滚动裁剪，让内容按纸张自然分页。 */
+  body.editing { display: block !important; height: auto !important; overflow: visible !important; }
+  body.editing #layout { display: block !important; height: auto !important; min-height: 0 !important; overflow: visible !important; }
+  body.editing #view { overflow: visible !important; }
+  body.editing .editor-wrap { display: block !important; height: auto !important; overflow: visible !important; }
+  body.editing .editor-label { display: none !important; }
+  /* 分栏格式只打印预览栏（与查看模式的内容一致）。 */
+  body.editing .editor-pane { display: none !important; }
+  body.editing .editor-preview { display: block !important; overflow: visible !important; }
+  body.editing .editor-preview-content { flex: none !important; height: auto !important; max-height: none !important; overflow: visible !important; }
+  /* 编辑器容器是等宽字体和 1.55 行高，Markdown 预览和表格会继承它们；打印时按查看模式还原，
+     否则折行和页数与查看模式不一致。 */
+  body.editing .editor-preview-content .md { font-family: var(--sans); line-height: 1.6; }
+  body.editing .editor-preview-content table.grid { font-family: var(--sans); line-height: 1.6; }
+  /* 纯文本只有源码一栏：隐藏 textarea（表单控件在分页时高度计算不可靠），
+     改印同步维护的等宽 pre，行号列仍沿用编辑器按纸张宽度重测的结果。 */
+  body.editing .editor-wrap.single .editor-pane { display: flex !important; flex-direction: column; border: 0; }
+  body.editing .editor-wrap.single .editor-content { overflow: visible !important; }
+  body.editing .editor-wrap.single .editor-scroll { display: block !important; overflow: visible !important; }
+  body.editing .editor-wrap.single .editor-gutter { overflow: visible !important; }
+  body.editing .editor-wrap.single .editor-textarea { display: none !important; }
+  body.editing .editor-wrap.single .editor-print-src {
+    display: block; margin: 0; padding: 12px 16px 24px;
+    /* 与查看模式的 pre.src 完全一致：UA 的 monospace 字体加上继承来的字号和行高。 */
+    font-family: monospace; font-size: inherit; line-height: inherit;
+    tab-size: 4; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
+  }
+  body.editing .editor-highlights { display: none !important; }
 }
